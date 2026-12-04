@@ -449,8 +449,24 @@ def main():
         try:
             cloud = CloudStore(dsn)
             cloud.start(args.import_sqlite, new_state, args.require_initialized)
-        except cloud_errors:
-            raise SystemExit('Falha ao acessar o Supabase. Confira a conexão, o certificado SSL e a aplicação do supabase.sql.') from None
+        except cloud_errors as error:
+            message = str(error).lower()
+            reason = 'erro PostgreSQL sem classificação'
+            for fragments, description in (
+                (('invalid percent', 'invalid uri', 'invalid connection option', 'missing "="'), 'URI PostgreSQL inválida'),
+                (('password authentication failed', 'invalid password'), 'senha recusada'),
+                (('tenant or user not found', 'role does not exist'), 'usuário ou projeto incorreto no pooler'),
+                (('certificate', 'ssl error', 'sslrootcert'), 'falha no certificado ou TLS'),
+                (('could not translate host', 'name or service not known'), 'host sem resolução DNS'),
+                (('timeout', 'network is unreachable', 'connection refused'), 'conexão de rede indisponível'),
+            ):
+                if any(fragment in message for fragment in fragments):
+                    reason = description
+                    break
+            if isinstance(error, psycopg.errors.UndefinedTable):
+                reason = 'tabelas do Scalify ausentes'
+            code = error.sqlstate or 'indisponível'
+            raise SystemExit(f'Falha na conexão do Scalify: {reason} (SQLSTATE {code}).') from None
         except (ValueError, sqlite3.Error) as error:
             raise SystemExit(str(error)) from None
     db = args.db or ROOT / ('demo.sqlite' if args.demo else 'escala.sqlite')
