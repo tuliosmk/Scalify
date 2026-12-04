@@ -1,0 +1,80 @@
+"""Persistência PostgreSQL para a instalação Python da Escala da Mídia."""
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+
+class CloudStore:
+    def __init__(self, dsn):
+        self.dsn = dsn
+
+    def connect(self):
+        return psycopg.connect(self.dsn, sslmode='verify-full', connect_timeout=8)
+
+    def start(self, sqlite_path, new_state, require_initialized=False):
+        with self.connect() as db:
+            db.execute("select pg_advisory_xact_lock(61520261204)")
+            if db.execute("select 1 from verbo_janga.estado where id = 1").fetchone():
+                if sqlite_path is not None:
+                    raise ValueError("O banco em nuvem já está inicializado. O SQLite não foi importado.")
+                return
+            if require_initialized:
+                raise ValueError("O banco do Scalify ainda não está inicializado. Confira a conexão com o Supabase migrado.")
+            if sqlite_path is None:
+                state = new_state(False)
+            else:
+                path = Path(sqlite_path).resolve().as_uri() + '?mode=ro'
+                with closing(sqlite3.connect(path, uri=True)) as source:
+                    record = source.execute("select state from app where id = 1").fetchone()
+                if not record:
+                    raise ValueError("O SQLite informado não contém uma instalação.")
+                state = json.loads(record[0])
+                if state.get('demo'):
+                    raise ValueError("Escolha o banco da instalação real, sem o modo demonstração.")
+                state.update(sessions={}, drafts={})
+            rows = state.pop('rows')
+            db.execute("insert into verbo_janga.estado (id, dados) values (1, %s)", (Jsonb(state),))
+            self.save_rows(db, rows, [])
+
+    def run(self, operation, writable):
+        # O mesmo snapshot inclui o estado e as linhas da escala em cada leitura.
+        with self.connect() as db:
+            suffix = "for update" if writable else "for share"
+            state = db.execute(f"select dados from verbo_janga.estado where id = 1 {suffix}").fetchone()[0]
+            records = db.execute(
+                "select id, data::text, culto, funcao, voluntario, voluntario_id "
+                "from verbo_janga.escalas order by ordem, id"
+            ).fetchall()
+            keys = ('id', 'date', 'event', 'role', 'name', 'owner')
+            rows = [dict(zip(keys, record)) for record in records]
+            state['rows'] = [dict(row) for row in rows]
+            result = operation(state)
+            if writable:
+                self.save_rows(db, state.pop('rows'), rows)
+                db.execute("update verbo_janga.estado set dados = %s where id = 1", (Jsonb(state),))
+            return result
+
+    @staticmethod
+    def save_rows(db, rows, previous):
+        if rows == previous:
+            return
+        current_ids = {row['id'] for row in rows}
+        removed = [row['id'] for row in previous if row['id'] not in current_ids]
+        if removed:
+            db.execute("delete from verbo_janga.escalas where id = any(%s)", (removed,))
+        old = {row['id']: (index, row) for index, row in enumerate(previous)}
+        changes = [(r['id'], r['date'], r['event'], r['role'], r['name'], r['owner'], index)
+                   for index, r in enumerate(rows) if old.get(r['id']) != (index, r)]
+        if changes:
+            with db.cursor() as cursor:
+                cursor.executemany(
+                    "insert into verbo_janga.escalas (id, data, culto, funcao, voluntario, voluntario_id, ordem) "
+                    "values (%s, %s, %s, %s, %s, %s, %s) on conflict (id) do update set "
+                    "data = excluded.data, culto = excluded.culto, funcao = excluded.funcao, "
+                    "voluntario = excluded.voluntario, voluntario_id = excluded.voluntario_id, ordem = excluded.ordem",
+                    changes,
+                )

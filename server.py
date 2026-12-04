@@ -1,0 +1,467 @@
+import argparse
+import base64
+import csv
+import hashlib
+import io
+import json
+import os
+import re
+import secrets
+import sqlite3
+import unicodedata
+from contextlib import closing
+from datetime import date, datetime
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+COOKIE = 'vj_session'
+ROLES = ('Redação', 'Foto', 'Vídeo', 'Vídeo Reels', 'Vídeo TV', 'Designer', 'Supervisão')
+ASSETS = {'/': ('index.html', 'text/html'), '/style.css': ('style.css', 'text/css'),
+          '/app.js': ('app.js', 'text/javascript')}
+
+
+class Problem(ValueError):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def normalize(value):
+    return ''.join(ch for ch in unicodedata.normalize('NFD', str(value).casefold().strip())
+                   if not unicodedata.combining(ch))
+
+
+def clean(value):
+    return ' '.join(str(value or '').split())
+
+
+def password_hash(password, salt):
+    return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex()
+
+
+def account(name, login, password, role):
+    name, login = clean(name), clean(login).casefold()
+    if not name or len(name) > 120 or not re.fullmatch(r'[\w.@+-]{2,100}', login):
+        raise Problem('Informe nome completo e um usuário válido.')
+    if not 8 <= len(password) <= 128 or role not in ('admin', 'volunteer'):
+        raise Problem('Use uma senha de 8 a 128 caracteres e selecione o perfil.')
+    salt = secrets.token_hex(16)
+    return dict(id=secrets.token_hex(12), name=name, login=login, role=role, active=True,
+                salt=salt, hash=password_hash(password, salt))
+
+
+def public(user):
+    return {key: user[key] for key in ('id', 'name', 'login', 'role', 'active')} | {'skills': user.get('skills', [])}
+
+
+def parse_date(value):
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()[:10]
+    value = clean(value)
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        return datetime.strptime(value, '%d/%m/%Y').date().isoformat()
+
+
+def text_rows(text):
+    text = text.strip().lstrip('\ufeff')
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return []
+    if all(line.startswith('|') for line in lines):
+        return [[cell.strip() for cell in line.strip('|').split('|')] for line in lines
+                if not re.fullmatch(r'[|\s:\-]+', line)]
+    for delimiter in ('\t', ';', ','):
+        if delimiter in lines[0]:
+            return list(csv.reader(io.StringIO(text), delimiter=delimiter, strict=True))
+
+    # Formato de chat com cabeçalho por culto e uma linha por função.
+    rows = []
+    current = None
+    for number, line in enumerate(lines, 1):
+        line = line.replace('*', '').replace('_', '').strip()
+        day = re.search(r'\b(\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d\d-\d\d)\b', line)
+        if day:
+            event = clean(line[day.end():]).strip(' —–-•:|')
+            current = (day.group(), event)
+            continue
+        if current and not current[1]:
+            current = (current[0], re.sub(r'^\W+', '', line))
+            continue
+        assignment = re.match(r'^\W*(\w[^:–—]*?)\s*(?::|\s[-–—]\s)\s*(.+)$', line)
+        if not current or not assignment:
+            raise Problem(f'Linha {number} do texto sem data, turno ou função reconhecível.')
+        rows.append([*current, *assignment.groups()])
+    if not rows:
+        raise Problem('O texto não contém atribuições.')
+    return rows
+
+
+def excel_rows(filename, data, sheet):
+    extension = Path(filename).suffix.lower()
+    if extension == '.xlsx':
+        from openpyxl import load_workbook
+        book = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        try:
+            if sheet is None and len(book.sheetnames) > 1:
+                return {'sheets': book.sheetnames}
+            return list(book[sheet or book.sheetnames[0]].values)
+        finally:
+            book.close()
+    if extension == '.xls':
+        import xlrd
+        book = xlrd.open_workbook(file_contents=data)
+        if sheet is None and book.nsheets > 1:
+            return {'sheets': book.sheet_names()}
+        tab = book.sheet_by_name(sheet) if sheet else book.sheet_by_index(0)
+        return [[xlrd.xldate_as_datetime(cell.value, book.datemode)
+                 if cell.ctype == xlrd.XL_CELL_DATE else cell.value
+                 for cell in tab.row(index)] for index in range(tab.nrows)]
+    if extension == '.txt':
+        if data.startswith((b'\xff\xfe', b'\xfe\xff')):
+            return text_rows(data.decode('utf-16'))
+        try:
+            return text_rows(data.decode('utf-8-sig'))
+        except UnicodeDecodeError:
+            return text_rows(data.decode('cp1252'))
+    raise Problem('Selecione um arquivo Excel (.xlsx ou .xls) ou TXT.')
+
+
+def validate(rows, users):
+    rows = [row for row in rows if any(clean(value) for value in row)]
+    if not rows:
+        raise Problem('Inclua pelo menos uma atribuição.')
+    aliases = ({'data'}, {'turno', 'culto', 'evento', 'culto ou turno'},
+               {'funcao', 'subdepartamento'}, {'voluntario', 'nome', 'pessoa'})
+    columns = [next((i for i, value in enumerate(rows[0]) if normalize(value) in options), None)
+               for options in aliases]
+    has_header = any(index is not None for index in columns)
+    if has_header and None in columns:
+        raise Problem('Use os cabeçalhos Data, Turno, Função (ou Subdepartamento) e Voluntário.')
+    roles = {normalize(role): role for role in ROLES}
+    accounts = {normalize(user['name']): user['id'] for user in users
+                if user['role'] == 'volunteer' and user['active']}
+    result, seen, errors = [], set(), []
+    for number, values in enumerate(rows[has_header:], 1 + has_header):
+        if not any(clean(value) for value in values):
+            continue
+        try:
+            if has_header:
+                values = [values[index] for index in columns]
+            elif len(values) == 5 and normalize(values[2]) == 'midia':
+                values = [*values[:2], *values[3:]]
+            day, event, role, name = values
+            day = parse_date(day)
+            event, role, name = map(clean, (event, role, name))
+            if not all(0 < len(value) <= 120 for value in (event, role, name)):
+                raise ValueError
+            role = roles.get(normalize(role), role)
+        except (IndexError, ValueError, TypeError):
+            errors.append(number)
+            continue
+        key = (day, normalize(event), normalize(role), normalize(name))
+        if key in seen:
+            errors.append(number)
+            continue
+        seen.add(key)
+        result.append(dict(date=day, event=event, role=role, name=name,
+                           owner=accounts.get(normalize(name))))
+    if errors:
+        raise Problem('Verifique os campos ou duplicidades nas linhas ' +
+                      ', '.join(map(str, errors[:12])) + '.')
+    if not result:
+        raise Problem('Inclua pelo menos uma atribuição.')
+    return result
+
+
+def initialize(db, demo):
+    with closing(sqlite3.connect(db)) as connection, connection:
+        connection.execute('CREATE TABLE IF NOT EXISTS app (id INTEGER PRIMARY KEY, state TEXT)')
+        if connection.execute('SELECT 1 FROM app WHERE id=1').fetchone():
+            return
+        state = new_state(demo)
+        connection.execute('INSERT INTO app VALUES (1, ?)', (json.dumps(state),))
+
+
+def new_state(demo):
+    if demo:
+        users = [account('Admin de teste', 'admin', 'teste1234', 'admin'),
+                 account('Rebeca Pimentel', 'rebeca', 'teste1234', 'volunteer'),
+                 account('Cassia Angela', 'cassia', 'teste1234', 'volunteer')]
+        source = json.loads((ROOT / 'sample.json').read_text(encoding='utf-8'))
+        rows = validate([[r['date'], r['event'], r['role'], r['name']] for r in source], users)
+        for row in rows:
+            row['id'] = secrets.token_hex(12)
+    else:
+        from getpass import getpass
+        users = [account('Administrador', input('Usuário inicial: '),
+                         getpass('Senha inicial: '), 'admin')]
+        rows = []
+    return dict(users=users, rows=rows, requests=[], sessions={}, drafts={}, demo=demo)
+
+
+def action(path, data, state, token):
+    users, rows, requests = (state[key] for key in ('users', 'rows', 'requests'))
+    sessions = state['sessions']
+    session = sessions.get(token)
+    now = datetime.now().timestamp()
+    user = next((u for u in users if u['active'] and session and session['expires'] > now
+                 and u['id'] == session['user']), None)
+    if path == 'login':
+        login = clean(data.get('login')).casefold()
+        candidate = next((u for u in users if u['login'] == login and u['active']), None)
+        if not candidate or not secrets.compare_digest(candidate['hash'],
+                password_hash(str(data.get('password', ''))[:128], candidate['salt'])):
+            raise Problem('Usuário ou senha inválidos.', 401)
+        for key in list(sessions):
+            if sessions[key]['expires'] <= now or key == token:
+                del sessions[key]
+                state['drafts'].pop(key, None)
+        token = secrets.token_urlsafe(32)
+        sessions[token] = dict(user=candidate['id'], expires=now + 43200)
+        return {'user': public(candidate)}, token
+    if path == 'state' and not user:
+        return {'user': None, 'demo': state['demo']}, None
+    if not user:
+        raise Problem('Entre novamente para continuar.', 401)
+    admin = user['role'] == 'admin'
+    if path == 'state':
+        return dict(user=public(user), rows=rows, requests=requests,
+                    users=[public(u) for u in users] if admin else [], skills=list(dict.fromkeys([*ROLES, *(r['role'] for r in rows), *(skill for u in users for skill in u.get('skills', []))]))), None
+    if path == 'logout':
+        del sessions[token]
+        state['drafts'].pop(token, None)
+        return {}, ''
+    if path in ('account', 'toggle', 'preview', 'publish', 'approve', 'reject', 'skills') and not admin:
+        raise Problem('Esta ação é exclusiva de administradores.', 403)
+    if path == 'account':
+        new = account(data['name'], data['login'], data['password'], data['role'])
+        if any(u['login'] == new['login'] for u in users):
+            raise Problem('Este usuário já existe.')
+        if new['role'] == 'volunteer' and any(u['role'] == 'volunteer' and
+                normalize(u['name']) == normalize(new['name']) for u in users):
+            raise Problem('Já existe uma conta de voluntário com este nome.')
+        users.append(new)
+        for row in rows:
+            if not row['owner'] and new['role'] == 'volunteer' and normalize(row['name']) == normalize(new['name']):
+                row['owner'] = new['id']
+    elif path == 'skills':
+        target = next((u for u in users if u['id'] == data.get('id') and u['role'] == 'volunteer'), None)
+        skills = data.get('skills')
+        available = {normalize(role): role for role in (*ROLES, *(r['role'] for r in rows))}
+        available.update({normalize(role): role for u in users for role in u.get('skills', [])})
+        if not target or not isinstance(skills, list) or any(normalize(skill) not in available for skill in skills):
+            raise Problem('Selecione uma conta e habilidades válidas.')
+        target['skills'] = list(dict.fromkeys(available[normalize(skill)] for skill in skills))
+    elif path == 'toggle':
+        target = next((u for u in users if u['id'] == data.get('id') and u['id'] != user['id']), None)
+        if not target:
+            raise Problem('Conta indisponível.')
+        target['active'] = not target['active']
+        for key in list(sessions):
+            if sessions[key]['user'] == target['id']:
+                del sessions[key]
+                state['drafts'].pop(key, None)
+    elif path == 'preview':
+        state['drafts'].pop(token, None)
+        try:
+            source = (excel_rows(data['filename'], base64.b64decode(data['file'], validate=True),
+                                 data.get('sheet')) if data.get('file') else text_rows(data['text']))
+        except Exception as error:
+            if isinstance(error, Problem):
+                raise
+            if isinstance(error, ImportError):
+                raise Problem('Instale as dependências para importar arquivos Excel.') from error
+            raise Problem('Não foi possível ler o arquivo ou texto. Confira o formato.') from error
+        if isinstance(source, dict):
+            return source, None
+        draft = validate(source, users)
+        draft_id = secrets.token_hex(12)
+        state['drafts'][token] = dict(id=draft_id, rows=draft, revision=state.get('revision', 0))
+        return dict(rows=draft, id=draft_id), None
+    elif path == 'publish':
+        draft = state['drafts'].get(token)
+        if not draft or data.get('id') != draft['id']:
+            raise Problem('Revise uma prévia antes de publicar.')
+        if draft['revision'] != state.get('revision', 0):
+            raise Problem('A escala mudou após a prévia. Gere uma nova prévia antes de publicar.', 409)
+        incoming = draft['rows']
+        months = {r['date'][:7] for r in incoming}
+        existing = {(r['date'], r['event'], r['role'], r['name']): r for r in rows}
+        for row in incoming:
+            previous = existing.get(tuple(row[k] for k in ('date', 'event', 'role', 'name')))
+            row['id'] = previous['id'] if previous else secrets.token_hex(12)
+            row['owner'] = next((u['id'] for u in users if u['role'] == 'volunteer'
+                                 and normalize(u['name']) == normalize(row['name'])), None)
+        # Replay approved transfers in approval order on the newly imported assignments.
+        for request in sorted((r for r in reversed(requests) if r['status'] == 'approved'),
+                              key=lambda r: r.get('approved_at', 0)):
+            original = request['row']
+            match = next((r for r in incoming if r['date'] == original['date'] and
+                          all(normalize(r[k]) == normalize(original[k]) for k in ('event', 'role', 'name'))), None)
+            if match:
+                assignee = next((u for u in users if u['role'] == 'volunteer' and
+                                 normalize(u['name']) == normalize(request['approved'])), None)
+                match.update(id=original['id'], name=request['approved'],
+                             owner=assignee['id'] if assignee else None)
+        # Preserve current assignment IDs after replay so open requests remain attached.
+        for row in incoming:
+            previous = existing.get(tuple(row[k] for k in ('date', 'event', 'role', 'name')))
+            if previous:
+                row['id'] = previous['id']
+        state['rows'] = [r for r in rows if r['date'][:7] not in months] + incoming
+        state['revision'] = state.get('revision', 0) + 1
+        valid_ids = {r['id'] for r in state['rows']}
+        for request in requests:
+            if request['status'] == 'open' and request['row']['id'] not in valid_ids:
+                request['status'] = 'outdated'
+        del state['drafts'][token]
+    elif path == 'request':
+        row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
+        if admin or not row:
+            raise Problem('Selecione uma atribuição própria para pedir troca.', 403)
+        if any(r['row']['id'] == row['id'] and r['status'] == 'open' for r in requests):
+            raise Problem('Já existe um pedido aberto para esta atribuição.')
+        requests.insert(0, dict(id=secrets.token_hex(12), row=dict(row), owner=user['id'],
+                                reason=clean(data.get('reason'))[:280], status='open', offers=[]))
+    elif path in ('offer', 'approve', 'reject'):
+        request = next((r for r in requests if r['id'] == data.get('id') and r['status'] == 'open'), None)
+        if not request:
+            raise Problem('Este pedido não está mais aberto.', 409)
+        required_skill = normalize(request['row']['role'])
+        if path == 'offer':
+            if required_skill not in {normalize(skill) for skill in user.get('skills', [])}:
+                raise Problem('Sua conta não tem a habilidade exigida para esta função.', 403)
+            if admin or request['owner'] == user['id'] or any(o['id'] == user['id'] for o in request['offers']):
+                raise Problem('Oferta indisponível para esta conta.', 403)
+            request['offers'].append(dict(id=user['id'], name=user['name']))
+        elif path == 'reject':
+            request['status'] = 'rejected'
+        else:
+            offer = next((o for o in request['offers'] if o['id'] == data.get('offer')), None)
+            row = next((r for r in rows if r['id'] == request['row']['id'] and r['owner'] == request['owner']), None)
+            if not row or not offer or not any(u['id'] == offer['id'] and u['active'] and
+                    required_skill in {normalize(skill) for skill in u.get('skills', [])} for u in users):
+                raise Problem('A atribuição ou a oferta está indisponível.', 409)
+            if any(r['id'] != row['id'] and r['date'] == row['date'] and
+                   normalize(r['event']) == normalize(row['event']) and
+                   normalize(r['role']) == normalize(row['role']) and r['owner'] == offer['id']
+                   for r in rows):
+                raise Problem('Este voluntário já está nesta função no mesmo culto.', 409)
+            row.update(owner=offer['id'], name=offer['name'])
+            state['revision'] = state.get('revision', 0) + 1
+            request.update(status='approved', approved=offer['name'], approved_by=user['name'], approved_at=now)
+    else:
+        raise Problem('Página indisponível.', 404)
+    return {}, None
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, status, body, mime='application/json', token=None):
+        self.send_response(status)
+        self.send_header('Content-Type', mime + '; charset=utf-8')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        if token is not None:
+            secure = '; Secure' if self.server.secure_cookie else ''
+            age = 43200 if token else 0
+            self.send_header('Set-Cookie', f'{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path in ASSETS:
+            filename, mime = ASSETS[self.path]
+            self.reply(200, (ROOT / filename).read_bytes(), mime)
+        elif self.path == '/api/state':
+            self.api('state', {})
+        else:
+            self.reply(404, b'{}')
+
+    def do_POST(self):
+        if not self.path.startswith('/api/') or self.path == '/api/state':
+            return self.reply(404, b'{}')
+        if self.headers.get_content_type() != 'application/json':
+            return self.reply(415, b'{}')
+        try:
+            length = int(self.headers.get('Content-Length', 0))
+            if not 0 < length <= 8_000_000:
+                raise ValueError
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError
+        except ValueError:
+            return self.reply(400, '{"error":"Confira o tamanho e o formato dos dados."}'.encode())
+        self.api(self.path[5:], data)
+
+    def api(self, path, data):
+        cookie = SimpleCookie(self.headers.get('Cookie', ''))
+        token = cookie[COOKIE].value if COOKIE in cookie else None
+        try:
+            if self.server.cloud:
+                body, token = self.server.cloud.run(lambda state: action(path, data, state, token), path != 'state')
+            else:
+                with closing(sqlite3.connect(self.server.db)) as connection, connection:
+                    if path != 'state':
+                        connection.execute('BEGIN IMMEDIATE')
+                    state = json.loads(connection.execute('SELECT state FROM app WHERE id=1').fetchone()[0])
+                    body, token = action(path, data, state, token)
+                    if path != 'state':
+                        connection.execute('UPDATE app SET state=? WHERE id=1', (json.dumps(state),))
+            self.reply(200, json.dumps(body).encode(), token=token)
+        except Problem as error:
+            self.reply(error.status, json.dumps({'error': str(error)}).encode())
+        except (KeyError, TypeError, ValueError):
+            self.reply(400, '{"error":"Confira os campos enviados."}'.encode())
+        except self.server.cloud_errors:
+            self.reply(503, '{"error":"Banco de dados indisponível. Tente novamente."}'.encode())
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('--port', type=int, default=8000)
+    parser.add_argument('--db', type=Path)
+    parser.add_argument('--demo', action='store_true')
+    parser.add_argument('--secure-cookie', action='store_true', help='Ative atrás de um proxy HTTPS.')
+    parser.add_argument('--supabase', action='store_true')
+    parser.add_argument('--import-sqlite', type=Path, metavar='ARQUIVO')
+    parser.add_argument('--require-initialized', action='store_true')
+    args = parser.parse_args()
+    cloud = None
+    cloud_errors = ()
+    if args.require_initialized and (not args.supabase or args.import_sqlite):
+        parser.error('--require-initialized exige --supabase e não pode ser usado com --import-sqlite.')
+    if args.import_sqlite and not args.supabase:
+        parser.error('--import-sqlite exige --supabase.')
+    if args.supabase:
+        if args.demo or args.db:
+            parser.error('--supabase não usa --demo ou --db.')
+        from cloud_store import CloudStore, psycopg
+        from getpass import getpass
+        cloud_errors = (psycopg.Error,)
+        dsn = os.environ.get('VERBO_JANGA_DATABASE_URL') or getpass('Conexão PostgreSQL do Supabase: ')
+        try:
+            cloud = CloudStore(dsn)
+            cloud.start(args.import_sqlite, new_state, args.require_initialized)
+        except cloud_errors:
+            raise SystemExit('Falha ao acessar o Supabase. Confira a conexão, o certificado SSL e a aplicação do supabase.sql.') from None
+        except (ValueError, sqlite3.Error) as error:
+            raise SystemExit(str(error)) from None
+    db = args.db or ROOT / ('demo.sqlite' if args.demo else 'escala.sqlite')
+    if cloud is None:
+        initialize(db, args.demo)
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    server.db, server.secure_cookie = db, args.secure_cookie
+    server.cloud, server.cloud_errors = cloud, cloud_errors
+    print(f'Aplicativo disponível na porta {args.port}.', flush=True)
+    server.serve_forever()
+
+
+if __name__ == '__main__':
+    main()
