@@ -31,11 +31,38 @@ function notice(message = '', error = false) {
   $('#notice').classList.toggle('error', error);
 }
 
-async function run(button, fn) {
+let toastTimer;
+
+function hideToast() {
+  clearTimeout(toastTimer);
+  $('#settings-toast').hidden = true;
+  $('#toast-message').replaceChildren();
+  $('#toast-announcement').textContent = '';
+}
+
+function showToast(title, detail) {
+  hideToast();
+  const titleNode = document.createElement('strong');
+  const detailNode = document.createElement('span');
+  titleNode.textContent = title;
+  detailNode.textContent = detail;
+  $('#settings-toast').hidden = false;
+  $('#toast-message').replaceChildren(titleNode, detailNode);
+  $('#toast-announcement').textContent = title + '. ' + detail;
+  toastTimer = setTimeout(hideToast, 5000);
+}
+
+$('#toast-dismiss').onclick = hideToast;
+
+async function run(button, fn, errorBox) {
   notice();
+  if (errorBox) errorBox.textContent = '';
   button.disabled = true;
   try { await fn(); }
-  catch (error) { notice(error.message, true); }
+  catch (error) {
+    if (errorBox?.isConnected) errorBox.textContent = error.message;
+    else notice(error.message, true);
+  }
   finally { button.disabled = false; }
 }
 
@@ -57,7 +84,7 @@ function render() {
       ${hero('Escala da Mídia','Entre para consultar a escala e acompanhar as trocas.')}
       <form id="login"><label>Usuário<input name="login" autocomplete="username" required></label>
       <label>Senha<input type="password" name="password" autocomplete="current-password" required></label>
-      <button class="primary">Entrar</button></form>
+      <button class="primary">Entrar</button><p class="form-error status error" role="alert"></p></form>
       ${state.demo ? '<p class="meta">Teste com admin, rebeca ou cassia. Senha de demonstração: teste1234.</p>' : ''}</section>`;
     bind('login', async fields => { await api('login', fields); active = 'schedule'; await refresh(); });
     return;
@@ -76,7 +103,7 @@ function bind(id, fn) {
   form.onsubmit = event => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(form));
-    run(event.submitter || form.querySelector('button'), () => fn(data));
+    run(event.submitter || form.querySelector('button'), () => fn(data), form.querySelector('.form-error'));
   };
 }
 
@@ -111,9 +138,13 @@ function schedule(admin) {
         const {date,event} = group[0];
         return `<article class="card ${/^culto/i.test(event)?'special':''}"><header>
           <time datetime="${date}">${day(date)}</time><h2>${escape(event)}</h2></header><ul>
-          ${group.map(row=>`<li><span class="ico" aria-hidden="true">${icons[row.role] || '•'}</span><span>
-          <strong>${escape(row.role)}</strong><b class="line ${row.owner===state.user.id?'own':''}">${escape(row.name)}</b>
-          </span></li>`).join('')}</ul></article>`;
+          ${group.map(row => {
+            const mine = row.owner === state.user.id;
+            return `<li${mine ? ' class="own-assignment"' : ''}><span class="ico" aria-hidden="true">${icons[row.role] || '•'}</span><span>
+              <strong>${escape(row.role)}</strong><b class="line">${escape(row.name)}</b>
+              ${mine ? '<span class="assignment-label">Sua atribuição</span>' : ''}
+            </span></li>`;
+          }).join('')}</ul></article>`;
       });
       return cards.length ? `<h2 class="month">${month(m)}</h2><div class="grid">${cards.join('')}</div>` : '';
     }).join('') || '<p class="card panel meta">Nenhuma escala encontrada.</p>';
@@ -183,12 +214,12 @@ function wall(admin) {
   const qualifiedFor = role => skills.has(normalize(role));
   const status = {open:'Aberto', approved:'Aprovado', rejected:'Recusado', outdated:'Atribuição substituída'};
   screen.innerHTML = hero('Mural de trocas','Acompanhe os pedidos e as ofertas de cobertura.') +
-    (!admin ? `<section class="card panel stack"><h2>Pedir troca</h2>${own.length ? `
+    (!admin && own.length ? `<section class="card panel stack"><h2>Pedir troca</h2>
     <form id="request"><label>Minha atribuição<select name="id" required><option value="">Selecione</option>
     ${own.map(row=>`<option value="${row.id}">${day(row.date)} · ${escape(row.event)} · ${escape(row.role)}</option>`).join('')}</select></label>
     <label>Observação (opcional)<textarea name="reason" rows="2" maxlength="280"></textarea></label>
-    <div><button class="primary">Abrir pedido</button></div></form>` :
-    '<p class="meta">Você não tem atribuições disponíveis para pedir troca.</p>'}</section>` : '') +
+    <div><button class="primary">Abrir pedido</button></div></form></section>` :
+      !admin ? '<p class="swap-unavailable meta">Você não tem atribuições disponíveis para pedir troca.</p>' : '') +
     (!admin ? `<label class="card panel swap-filter">
       <span class="swap-switch"><input type="checkbox" role="switch" id="compatible-only"
         aria-controls="swap-requests" ${compatibleOnly?'checked':''}><span class="swap-track" aria-hidden="true"></span></span>
@@ -208,15 +239,16 @@ function wall(admin) {
       const other = open && !admin && request.owner!==state.user.id && !offered;
       const qualified = qualifiedFor(row.role);
       const canOffer = other && qualified;
-      return `<article class="card panel stack swap-card"><span class="pill">${status[request.status]}</span>
+      return `<article class="card panel stack swap-card"><span class="pill pill--${escape(request.status)}">${status[request.status]}</span>
         <h2>${day(row.date)} · ${escape(row.event)}</h2>
         <div class="line">${icons[row.role]||''} ${escape(row.role)} · ${escape(row.name)}</div>
         ${request.reason?`<div class="meta line">${escape(request.reason)}</div>`:''}
         ${request.approved?`<div class="own line">Assumiu: ${escape(request.approved)} · Aprovação: ${escape(request.approved_by)}</div>`:''}
         ${open?request.offers.map(offer=>`<div class="offer"><span class="line">${escape(offer.name)} · Oferta pendente</span>
           ${admin?`<button class="primary" data-action="approve" data-id="${request.id}" data-offer="${offer.id}">Aprovar</button>`:''}</div>`).join(''):''}
-        <div class="actions">${canOffer?`<button class="primary" data-action="offer" data-id="${request.id}">Posso assumir</button>`:''}
-        ${other&&!qualified?'<span class="meta">Habilidade exigida para assumir esta função.</span>':''}
+        <div class="actions">${canOffer?`<button class="primary" data-action="offer" data-id="${request.id}">Oferecer-me</button>`:''}
+        ${offered && open ? '<span class="own">Oferta enviada · aguardando aprovação</span>' : ''}
+        ${other&&!qualified?`<span class="meta">Para assumir, você precisa da habilidade ${escape(row.role)}.</span>`:''}
         ${open&&admin?`<button data-action="reject" data-id="${request.id}">Recusar pedido</button>`:''}</div></article>`;
     }).join('');
     $('#swap-requests').innerHTML = cards ? `<div class="grid">${cards}</div>` : `<p class="card panel meta">${filtered
@@ -239,7 +271,7 @@ function settings() {
     <label>Usuário<input name="login" maxlength="100" required></label>
     <label>Senha inicial<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
     <label>Perfil<select name="role"><option value="volunteer">Voluntário</option><option value="admin">Administrador</option></select></label>
-    <div><button class="primary">Criar conta</button></div></form></section>
+    <div><button class="primary">Criar conta</button></div><p class="form-error status error" role="alert"></p></form></section>
     <section class="card panel stack"><h2>Contas cadastradas</h2>
     ${state.users.map(u=>`<div class="offer"><span class="line"><b>${escape(u.name)}</b><br>
     <span class="meta">${escape(u.login)} · ${u.role==='admin'?'Administrador':'Voluntário'} · ${u.active?'Ativo':'Inativo'}</span></span>
@@ -249,7 +281,7 @@ function settings() {
     screen.insertAdjacentHTML('beforeend', `<section class="card panel stack"><h2>Habilidades dos voluntários</h2>
       <form id="skills"><label>Voluntário<select name="id">
       ${volunteers.map(u=>`<option value="${u.id}">${escape(u.name)}</option>`).join('')}</select></label>
-      <div id="skill-options" class="stack"></div><div><button class="primary">Salvar habilidades</button></div></form>
+      <div id="skill-options" class="stack"></div><div><button class="primary">Salvar habilidades</button></div><p class="form-error status error" role="alert"></p></form>
       </section>`);
     const form = $('#skills');
     const showSkills = () => {
@@ -261,13 +293,21 @@ function settings() {
     form.elements.id.onchange=showSkills;
     showSkills();
     bind('skills', async data => {
-      await api('skills',{id:data.id,skills:new FormData(form).getAll('skill')});
-      notice('Habilidades salvas.');
-      state=await api('state');
-      for(const user of volunteers) user.skills=state.users.find(u=>u.id===user.id)?.skills||[];
+      const user = volunteers.find(user => user.id === data.id);
+      const skills = new FormData(form).getAll('skill');
+      await api('skills', {id:data.id, skills});
+      user.skills = skills;
+      if (form.isConnected) showSkills();
+      showToast('Habilidades salvas', 'As alterações de ' + user.name + ' foram salvas.');
     });
   }
-  bind('account', async data => { await api('account',data); await refresh('Conta criada.'); });
+  bind('account', async data => {
+    const form = $('#account');
+    await api('account', data);
+    form.reset();
+    showToast('Acesso criado', data.name.trim() + ' já pode entrar no Scalify.');
+    await refresh();
+  });
 }
 
 nav.onclick = event => {
@@ -276,6 +316,7 @@ nav.onclick = event => {
   run(button, async () => {
     active = button.dataset.tab;
     await refresh();
+    nav.querySelector('[aria-current="page"]')?.focus();
   });
 };
 screen.onclick = event => {
@@ -288,6 +329,7 @@ screen.onclick = event => {
 };
 $('#logout').onclick = event => run(event.currentTarget, async () => {
   await api('logout',{});
+  hideToast();
   compatibleOnly = false;
   active = 'schedule';
   await refresh();
