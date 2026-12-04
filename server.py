@@ -41,11 +41,20 @@ def password_hash(password, salt):
     return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex()
 
 
+ADMIN_ROLES = {'owner', 'admin'}
+TEAM_ROLES = {'volunteer', 'supervisor'}
+
+
+def assigned_account(users, name):
+    matches = [u['id'] for u in users if normalize(u['name']) == normalize(name)]
+    return matches[0] if len(matches) == 1 else None
+
+
 def account(name, login, password, role):
     name, login = clean(name), clean(login).casefold()
     if not name or len(name) > 120 or not re.fullmatch(r'[\w.@+-]{2,100}', login):
         raise Problem('Informe nome completo e um usuário válido.')
-    if not 8 <= len(password) <= 128 or role not in ('admin', 'volunteer'):
+    if not 8 <= len(password) <= 128 or role not in ADMIN_ROLES | TEAM_ROLES:
         raise Problem('Use uma senha de 8 a 128 caracteres e selecione o perfil.')
     salt = secrets.token_hex(16)
     return dict(id=secrets.token_hex(12), name=name, login=login, role=role, active=True,
@@ -142,8 +151,6 @@ def validate(rows, users):
     if has_header and None in columns:
         raise Problem('Use os cabeçalhos Data, Turno, Função (ou Subdepartamento) e Voluntário.')
     roles = {normalize(role): role for role in ROLES}
-    accounts = {normalize(user['name']): user['id'] for user in users
-                if user['role'] == 'volunteer' and user['active']}
     result, seen, errors = [], set(), []
     for number, values in enumerate(rows[has_header:], 1 + has_header):
         if not any(clean(value) for value in values):
@@ -168,7 +175,7 @@ def validate(rows, users):
             continue
         seen.add(key)
         result.append(dict(date=day, event=event, role=role, name=name,
-                           owner=accounts.get(normalize(name))))
+                           owner=assigned_account(users, name)))
     if errors:
         raise Problem('Verifique os campos ou duplicidades nas linhas ' +
                       ', '.join(map(str, errors[:12])) + '.')
@@ -227,29 +234,66 @@ def action(path, data, state, token):
         return {'user': None, 'demo': state['demo']}, None
     if not user:
         raise Problem('Entre novamente para continuar.', 401)
-    admin = user['role'] == 'admin'
+    owner = user['role'] == 'owner'
+    admin = user['role'] in ADMIN_ROLES
+    supervisor = user['role'] == 'supervisor'
+    can_bootstrap_owner = (user['role'] == 'admin'
+        and not any(u['role'] == 'owner' for u in users)
+        and sum(u['role'] == 'admin' and u['active'] for u in users) == 1)
     if path == 'state':
         return dict(user=public(user), rows=rows, requests=requests,
-                    users=[public(u) for u in users] if admin else [], skills=list(dict.fromkeys([*ROLES, *(r['role'] for r in rows), *(skill for u in users for skill in u.get('skills', []))]))), None
+                    users=[public(u) | {'email': u.get('email', '')} for u in users if admin or (supervisor and (u['id'] == user['id'] or u['role'] == 'volunteer'))] if admin or supervisor else [],
+                    can_bootstrap_owner=can_bootstrap_owner, skills=list(dict.fromkeys([*ROLES, *(r['role'] for r in rows), *(skill for u in users for skill in u.get('skills', []))]))), None
     if path == 'logout':
         del sessions[token]
         state['drafts'].pop(token, None)
         return {}, ''
-    if path in ('account', 'toggle', 'preview', 'publish', 'approve', 'reject', 'skills') and not admin:
+    if path in ('account', 'toggle', 'preview', 'publish', 'approve', 'reject') and not admin:
         raise Problem('Esta ação é exclusiva de administradores.', 403)
-    if path == 'account':
+    if path in ('skills', 'person_details') and not (admin or supervisor):
+        raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
+    if path == 'bootstrap_owner':
+        if not can_bootstrap_owner:
+            raise Problem('A inicialização requer o único administrador ativo de uma instalação sem Owner.', 403)
+        user['role'] = 'owner'
+    elif path == 'transfer_owner':
+        target = next((u for u in users if u['id'] == data.get('id') and u['active']
+                       and u['id'] != user['id']), None)
+        if not owner or not target:
+            raise Problem('Selecione uma conta ativa para transferir a titularidade.', 403)
+        target['role'] = 'owner'
+        user['role'] = 'admin'
+    elif path == 'account_role':
+        target = next((u for u in users if u['id'] == data.get('id') and u['id'] != user['id']), None)
+        role = data.get('role')
+        if not owner or not target or target['role'] == 'owner' or role not in TEAM_ROLES | {'admin'}:
+            raise Problem('Somente o Owner pode alterar este perfil.', 403)
+        target['role'] = role
+    elif path == 'account':
+        if data.get('role') not in TEAM_ROLES | ({'admin'} if owner else set()):
+            raise Problem('Você não pode conceder esse perfil.', 403)
         new = account(data['name'], data['login'], data['password'], data['role'])
         if any(u['login'] == new['login'] for u in users):
             raise Problem('Este usuário já existe.')
-        if new['role'] == 'volunteer' and any(u['role'] == 'volunteer' and
-                normalize(u['name']) == normalize(new['name']) for u in users):
-            raise Problem('Já existe uma conta de voluntário com este nome.')
+        if any(normalize(u['name']) == normalize(new['name']) for u in users):
+            raise Problem('Já existe uma conta com este nome.')
         users.append(new)
         for row in rows:
-            if not row['owner'] and new['role'] == 'volunteer' and normalize(row['name']) == normalize(new['name']):
+            if not row['owner'] and normalize(row['name']) == normalize(new['name']):
                 row['owner'] = new['id']
-    elif path == 'skills':
-        target = next((u for u in users if u['id'] == data.get('id') and u['role'] == 'volunteer'), None)
+    elif path in ('skills', 'person_details'):
+        target = next((u for u in users if u['id'] == data.get('id')), None)
+        can_edit = target and (owner or target['id'] == user['id']
+            or (admin and target['role'] in TEAM_ROLES)
+            or (supervisor and target['role'] == 'volunteer'))
+        if not can_edit:
+            raise Problem('Você não pode editar esta conta.', 403)
+        if path == 'person_details':
+            email = clean(data.get('email'))
+            if len(email) > 254 or (email and not re.fullmatch(r'[^\s@]+@[^\s@]+', email)):
+                raise Problem('Informe um e-mail válido.')
+            target['email'] = email
+            return {}, None
         skills = data.get('skills')
         available = {normalize(role): role for role in (*ROLES, *(r['role'] for r in rows))}
         available.update({normalize(role): role for u in users for role in u.get('skills', [])})
@@ -258,8 +302,8 @@ def action(path, data, state, token):
         target['skills'] = list(dict.fromkeys(available[normalize(skill)] for skill in skills))
     elif path == 'toggle':
         target = next((u for u in users if u['id'] == data.get('id') and u['id'] != user['id']), None)
-        if not target:
-            raise Problem('Conta indisponível.')
+        if not target or target['role'] == 'owner' or (not owner and target['role'] not in TEAM_ROLES):
+            raise Problem('Você não pode alterar o acesso desta conta.', 403)
         target['active'] = not target['active']
         for key in list(sessions):
             if sessions[key]['user'] == target['id']:
@@ -294,8 +338,7 @@ def action(path, data, state, token):
         for row in incoming:
             previous = existing.get(tuple(row[k] for k in ('date', 'event', 'role', 'name')))
             row['id'] = previous['id'] if previous else secrets.token_hex(12)
-            row['owner'] = next((u['id'] for u in users if u['role'] == 'volunteer'
-                                 and normalize(u['name']) == normalize(row['name'])), None)
+            row['owner'] = (previous.get('owner') if previous else None) or assigned_account(users, row['name'])
         # Replay approved transfers in approval order on the newly imported assignments.
         for request in sorted((r for r in reversed(requests) if r['status'] == 'approved'),
                               key=lambda r: r.get('approved_at', 0)):
@@ -303,10 +346,8 @@ def action(path, data, state, token):
             match = next((r for r in incoming if r['date'] == original['date'] and
                           all(normalize(r[k]) == normalize(original[k]) for k in ('event', 'role', 'name'))), None)
             if match:
-                assignee = next((u for u in users if u['role'] == 'volunteer' and
-                                 normalize(u['name']) == normalize(request['approved'])), None)
-                match.update(id=original['id'], name=request['approved'],
-                             owner=assignee['id'] if assignee else None)
+                assignee = request.get('approved_id') or assigned_account(users, request['approved'])
+                match.update(id=original['id'], name=request['approved'], owner=assignee)
         # Preserve current assignment IDs after replay so open requests remain attached.
         for row in incoming:
             previous = existing.get(tuple(row[k] for k in ('date', 'event', 'role', 'name')))
@@ -321,7 +362,7 @@ def action(path, data, state, token):
         del state['drafts'][token]
     elif path == 'request':
         row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
-        if admin or not row:
+        if not row:
             raise Problem('Selecione uma atribuição própria para pedir troca.', 403)
         if any(r['row']['id'] == row['id'] and r['status'] == 'open' for r in requests):
             raise Problem('Já existe um pedido aberto para esta atribuição.')
@@ -331,11 +372,14 @@ def action(path, data, state, token):
         request = next((r for r in requests if r['id'] == data.get('id') and r['status'] == 'open'), None)
         if not request:
             raise Problem('Este pedido não está mais aberto.', 409)
+        if path in ('approve', 'reject') and (
+                request['owner'] == user['id'] or any(o['id'] == user['id'] for o in request['offers'])):
+            raise Problem('Outro administrador precisa decidir sobre esta troca.', 403)
         required_skill = normalize(request['row']['role'])
         if path == 'offer':
             if required_skill not in {normalize(skill) for skill in user.get('skills', [])}:
                 raise Problem('Sua conta não tem a habilidade exigida para esta função.', 403)
-            if admin or request['owner'] == user['id'] or any(o['id'] == user['id'] for o in request['offers']):
+            if request['owner'] == user['id'] or any(o['id'] == user['id'] for o in request['offers']):
                 raise Problem('Oferta indisponível para esta conta.', 403)
             request['offers'].append(dict(id=user['id'], name=user['name']))
         elif path == 'reject':
@@ -353,7 +397,7 @@ def action(path, data, state, token):
                 raise Problem('Este voluntário já está nesta função no mesmo culto.', 409)
             row.update(owner=offer['id'], name=offer['name'])
             state['revision'] = state.get('revision', 0) + 1
-            request.update(status='approved', approved=offer['name'], approved_by=user['name'], approved_at=now)
+            request.update(status='approved', approved=offer['name'], approved_id=offer['id'], approved_by=user['name'], approved_at=now)
     else:
         raise Problem('Página indisponível.', 404)
     return {}, None
@@ -496,3 +540,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
