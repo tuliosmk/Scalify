@@ -4,6 +4,9 @@ const $ = selector => document.querySelector(selector);
 const screen = $('#screen');
 const nav = $('#nav');
 const icons = {'Redação':'✍️','Foto':'📸','Vídeo':'🎥','Vídeo Reels':'🎬','Vídeo TV':'📺','Designer':'🎨','Supervisão':'👨‍💼'};
+const roleNames = {owner:'Owner', admin:'Administrador', supervisor:'Supervisor', volunteer:'Voluntário'};
+const administrators = new Set(['owner', 'admin']);
+const teamRoles = new Set(['volunteer', 'supervisor']);
 const tabs = {schedule:'Escalas', wall:'Mural de trocas', settings:'Configurações'};
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
@@ -77,7 +80,7 @@ function render() {
   $('#logout').hidden = !user;
   nav.hidden = !user;
   $('#profile').textContent = user
-    ? user.name + ' · ' + (user.role === 'admin' ? 'Administrador' : 'Voluntário')
+    ? user.name + ' · ' + roleNames[user.role]
     : 'Mídia Verbo Janga';
   if (!user) {
     screen.innerHTML = `<section class="login card panel">
@@ -89,13 +92,14 @@ function render() {
     bind('login', async fields => { await api('login', fields); active = 'schedule'; await refresh(); });
     return;
   }
-  const admin = user.role === 'admin';
-  if (!admin && active === 'settings') active = 'schedule';
-  nav.innerHTML = Object.entries(tabs).filter(([key]) => admin || key !== 'settings')
+  const admin = administrators.has(user.role);
+  const canManage = admin || user.role === 'supervisor';
+  if (!canManage && active === 'settings') active = 'schedule';
+  nav.innerHTML = Object.entries(tabs).filter(([key]) => canManage || key !== 'settings')
     .map(([key,label]) => `<button data-tab="${key}" ${active===key?'aria-current="page"':''}>${label}</button>`).join('');
   if (active === 'schedule') schedule(admin);
   if (active === 'wall') wall(admin);
-  if (active === 'settings') settings();
+  if (active === 'settings') settings(admin);
 }
 
 function bind(id, fn) {
@@ -116,8 +120,8 @@ function schedule(admin) {
       <label>Buscar<input type="search" id="search" placeholder="Pessoa, função ou culto"></label>
       <label>Mês<select id="month"><option value="">Todos os meses</option>${months.map(m=>`<option value="${m}">${month(m)}</option>`).join('')}</select></label>
       <label>Culto ou turno<select id="event"><option value="">Todos</option>${events.map(e=>`<option>${escape(e)}</option>`).join('')}</select></label>
-      ${admin ? '<button id="open-import" class="primary">Importar escala</button>' :
-        '<label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="mine" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Minhas atribuições</label>'}
+      ${admin ? '<button id="open-import" class="primary">Importar escala</button>' : ''}
+      <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="mine" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Minhas atribuições</label>
     </section><div id="calendar"></div>`;
   function filter() {
     const search = normalize($('#search').value.trim());
@@ -214,21 +218,21 @@ function wall(admin) {
   const qualifiedFor = role => skills.has(normalize(role));
   const status = {open:'Aberto', approved:'Aprovado', rejected:'Recusado', outdated:'Atribuição substituída'};
   screen.innerHTML = hero('Mural de trocas','Acompanhe os pedidos e as ofertas de cobertura.') +
-    (!admin && own.length ? `<section class="card panel stack"><h2>Pedir troca</h2>
+    (own.length ? `<section class="card panel stack"><h2>Pedir troca</h2>
     <form id="request"><label>Minha atribuição<select name="id" required><option value="">Selecione</option>
     ${own.map(row=>`<option value="${row.id}">${day(row.date)} · ${escape(row.event)} · ${escape(row.role)}</option>`).join('')}</select></label>
     <label>Observação (opcional)<textarea name="reason" rows="2" maxlength="280"></textarea></label>
     <div><button class="primary">Abrir pedido</button></div></form></section>` :
-      !admin ? '<p class="swap-unavailable meta">Você não tem atribuições disponíveis para pedir troca.</p>' : '') +
-    (!admin ? `<label class="card panel swap-filter">
+      '<p class="swap-unavailable meta">Você não tem atribuições disponíveis para pedir troca.</p>') +
+    `<label class="card panel swap-filter">
       <span class="swap-switch"><input type="checkbox" role="switch" id="compatible-only"
         aria-controls="swap-requests" ${compatibleOnly?'checked':''}><span class="swap-track" aria-hidden="true"></span></span>
       <span>Apenas pedidos compatíveis com minhas habilidades</span>
-    </label>` : '') +
+    </label>` +
     '<div id="swap-requests" aria-live="polite"></div>';
 
   function renderRequests() {
-    const filtered = !admin && compatibleOnly;
+    const filtered = compatibleOnly;
     const requests = filtered
       ? state.requests.filter(request => qualifiedFor(request.row.role))
       : state.requests;
@@ -236,20 +240,21 @@ function wall(admin) {
       const row = request.row;
       const open = request.status === 'open';
       const offered = request.offers.some(offer=>offer.id===state.user.id);
-      const other = open && !admin && request.owner!==state.user.id && !offered;
+      const other = open && request.owner!==state.user.id && !offered;
       const qualified = qualifiedFor(row.role);
       const canOffer = other && qualified;
+      const canModerate = admin && request.owner !== state.user.id && !offered;
       return `<article class="card panel stack swap-card"><span class="pill pill--${escape(request.status)}">${status[request.status]}</span>
         <h2>${day(row.date)} · ${escape(row.event)}</h2>
         <div class="line">${icons[row.role]||''} ${escape(row.role)} · ${escape(row.name)}</div>
         ${request.reason?`<div class="meta line">${escape(request.reason)}</div>`:''}
         ${request.approved?`<div class="own line">Assumiu: ${escape(request.approved)} · Aprovação: ${escape(request.approved_by)}</div>`:''}
         ${open?request.offers.map(offer=>`<div class="offer"><span class="line">${escape(offer.name)} · Oferta pendente</span>
-          ${admin?`<button class="primary" data-action="approve" data-id="${request.id}" data-offer="${offer.id}">Aprovar</button>`:''}</div>`).join(''):''}
+          ${canModerate?`<button class="primary" data-action="approve" data-id="${request.id}" data-offer="${offer.id}">Aprovar</button>`:''}</div>`).join(''):''}
         <div class="actions">${canOffer?`<button class="primary" data-action="offer" data-id="${request.id}">Oferecer-me</button>`:''}
         ${offered && open ? '<span class="own">Oferta enviada · aguardando aprovação</span>' : ''}
         ${other&&!qualified?`<span class="meta">Para assumir, você precisa da habilidade ${escape(row.role)}.</span>`:''}
-        ${open&&admin?`<button data-action="reject" data-id="${request.id}">Recusar pedido</button>`:''}</div></article>`;
+        ${open&&canModerate?`<button data-action="reject" data-id="${request.id}">Recusar pedido</button>`:''}</div></article>`;
     }).join('');
     $('#swap-requests').innerHTML = cards ? `<div class="grid">${cards}</div>` : `<p class="card panel meta">${filtered
       ? 'Nenhum pedido compatível com suas habilidades cadastradas.'
@@ -257,51 +262,89 @@ function wall(admin) {
   }
 
   renderRequests();
-  if (!admin) $('#compatible-only').onchange = event => {
+  $('#compatible-only').onchange = event => {
     compatibleOnly = event.currentTarget.checked;
     renderRequests();
   };
   if ($('#request')) bind('request', async data => { await api('request', data); await refresh('Pedido aberto no mural.'); });
 }
 
-function settings() {
-  screen.innerHTML = hero('Configurações','Crie e gerencie o acesso da equipe.') + `
+function settings(admin) {
+  const owner = state.user.role === 'owner';
+  const eligible = state.users.filter(u => u.id !== state.user.id && u.active);
+  const roleOptions = (roles, selected) => roles.map(role =>
+    `<option value="${role}" ${role===selected?'selected':''}>${roleNames[role]}</option>`).join('');
+  screen.innerHTML = hero('Configurações','Gerencie os dados e os acessos da equipe.') +
+    (state.can_bootstrap_owner ? '<section class="card panel stack"><h2>Titularidade</h2><p>Inicialize o Owner com a sua conta administrativa. Depois, você pode transferir a titularidade para a conta vinculada à escala.</p><div><button data-action="bootstrap_owner">Inicializar Owner</button></div></section>' : '') +
+    (owner && eligible.length ? `<section class="card panel stack"><h2>Titularidade</h2>
+     <form id="transfer-owner"><label>Conta ativa<select name="id" required><option value="">Selecione</option>
+     ${eligible.map(u => `<option value="${u.id}">${escape(u.name)} · ${escape(u.login)}</option>`).join('')}</select></label>
+     <div><button>Transferir titularidade</button></div><p class="form-error status error" role="alert"></p></form></section>` : '') +
+    (admin ? `
     <section class="card panel stack"><h2>Criar conta</h2>
     <form id="account"><label>Nome completo conforme a escala<input name="name" maxlength="120" required></label>
     <label>Usuário<input name="login" maxlength="100" required></label>
     <label>Senha inicial<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
-    <label>Perfil<select name="role"><option value="volunteer">Voluntário</option><option value="admin">Administrador</option></select></label>
+    <label>Perfil<select name="role">${roleOptions(owner ? ['volunteer','supervisor','admin'] : ['volunteer','supervisor'], 'volunteer')}</select></label>
     <div><button class="primary">Criar conta</button></div><p class="form-error status error" role="alert"></p></form></section>
     <section class="card panel stack"><h2>Contas cadastradas</h2>
     ${state.users.map(u=>`<div class="offer"><span class="line"><b>${escape(u.name)}</b><br>
-    <span class="meta">${escape(u.login)} · ${u.role==='admin'?'Administrador':'Voluntário'} · ${u.active?'Ativo':'Inativo'}</span></span>
-    ${u.id!==state.user.id?`<button data-action="toggle" data-id="${u.id}">${u.active?'Desativar':'Ativar'}</button>`:''}</div>`).join('')}</section>`;
-  const volunteers = state.users.filter(u=>u.role==='volunteer');
+    <span class="meta">${escape(u.login)} · ${roleNames[u.role]} · ${u.active?'Ativo':'Inativo'}</span></span>
+    <div class="actions">
+    ${u.id!==state.user.id && u.role!=='owner' && (owner || teamRoles.has(u.role)) ? `<button data-action="toggle" data-id="${u.id}">${u.active?'Desativar':'Ativar'}</button>`:''}
+    ${owner && u.id!==state.user.id && u.role!=='owner' ? `<form class="role-form" data-id="${u.id}"><label>Perfil de ${escape(u.name)}<select name="role">${roleOptions(['volunteer','supervisor','admin'],u.role)}</select></label><button>Salvar perfil</button></form>`:''}
+    </div></div>`).join('')}</section>` : '');
+  const volunteers = state.users.filter(u => owner || u.id === state.user.id ||
+    (admin ? teamRoles.has(u.role) : u.role === 'volunteer'));
   if (volunteers.length) {
     screen.insertAdjacentHTML('beforeend', `<section class="card panel stack"><h2>Habilidades dos voluntários</h2>
       <form id="skills"><label>Voluntário<select name="id">
       ${volunteers.map(u=>`<option value="${u.id}">${escape(u.name)}</option>`).join('')}</select></label>
-      <div id="skill-options" class="stack"></div><div><button class="primary">Salvar habilidades</button></div><p class="form-error status error" role="alert"></p></form>
+      <label>E-mail de contato<input type="email" id="person-email" maxlength="254"></label><div><button type="button" id="save-person">Salvar dados</button></div><div id="skill-options" class="stack"></div><div><button class="primary">Salvar habilidades</button></div><p class="form-error status error" role="alert"></p></form>
       </section>`);
     const form = $('#skills');
     const showSkills = () => {
       const user = volunteers.find(u=>u.id===form.elements.id.value);
+      $('#person-email').value = user.email || '';
       $('#skill-options').innerHTML=(state.skills||[]).map(skill=>`<label class="check">
         <input type="checkbox" name="skill" value="${escape(skill)}"
         ${(user.skills||[]).some(s=>normalize(s)===normalize(skill))?'checked':''}> ${escape(skill)}</label>`).join('');
     };
     form.elements.id.onchange=showSkills;
     showSkills();
+    $('#save-person').onclick = event => {
+      const user = volunteers.find(u => u.id === form.elements.id.value);
+      const email = $('#person-email').value.trim();
+      run(event.currentTarget, async () => {
+        await api('person_details', {id:user.id,email});
+        user.email = email;
+        showToast('Dados salvos', user.name);
+      }, form.querySelector('.form-error'));
+    };
     bind('skills', async data => {
       const user = volunteers.find(user => user.id === data.id);
       const skills = new FormData(form).getAll('skill');
       await api('skills', {id:data.id, skills});
       user.skills = skills;
-      if (form.isConnected) showSkills();
       showToast('Habilidades salvas', 'As alterações de ' + user.name + ' foram salvas.');
     });
   }
-  bind('account', async data => {
+  if ($('#transfer-owner')) bind('transfer-owner', async ({id}) => {
+    const target = eligible.find(u => u.id === id);
+    if (!target || !confirm('Transferir a titularidade para ' + target.name + '? Sua conta voltará a ser Administrador.')) return;
+    await api('transfer_owner', {id});
+    await refresh('Titularidade transferida.');
+  });
+  screen.querySelectorAll('.role-form').forEach(form => {
+    form.onsubmit = event => {
+      event.preventDefault();
+      run(event.submitter, async () => {
+        await api('account_role', {id:form.dataset.id,role:form.elements.role.value});
+        await refresh('Perfil atualizado.');
+      });
+    };
+  });
+  if ($('#account')) bind('account', async data => {
     const form = $('#account');
     await api('account', data);
     form.reset();
@@ -324,7 +367,7 @@ screen.onclick = event => {
   if (!button) return;
   const {action,id,offer} = button.dataset;
   const messages = {offer:'Oferta enviada para aprovação.',approve:'Troca aprovada e escala atualizada.',
-    reject:'Pedido recusado.',toggle:'Acesso atualizado.'};
+    reject:'Pedido recusado.',toggle:'Acesso atualizado.',bootstrap_owner:'Owner inicializado.'};
   run(button, async () => { await api(action,{id,offer}); await refresh(messages[action]); });
 };
 $('#logout').onclick = event => run(event.currentTarget, async () => {
@@ -335,3 +378,4 @@ $('#logout').onclick = event => run(event.currentTarget, async () => {
   await refresh();
 });
 refresh().catch(error => notice(error.message, true));
+
