@@ -465,6 +465,21 @@ def main():
                     break
             if isinstance(error, psycopg.errors.UndefinedTable):
                 reason = 'tabelas do Scalify ausentes'
+            if reason == 'host sem resolução DNS':
+                import socket
+                from psycopg.conninfo import conninfo_to_dict
+
+                expected_host = 'aws-2-us-east-1.pooler.supabase.com'
+                configured_host = conninfo_to_dict(dsn).get('host', '').lower()
+                if configured_host != expected_host:
+                    reason = 'host na URI difere do Session pooler informado'
+                else:
+                    try:
+                        socket.getaddrinfo(expected_host, 5432, type=socket.SOCK_STREAM)
+                    except OSError:
+                        reason = 'container não resolve o host correto do Session pooler'
+                    else:
+                        reason = 'host correto resolve agora, mas falhou ao conectar'
             code = error.sqlstate or 'indisponível'
             raise SystemExit(f'Falha na conexão do Scalify: {reason} (SQLSTATE {code}).') from None
         except (ValueError, sqlite3.Error) as error:
