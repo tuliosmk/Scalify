@@ -249,9 +249,12 @@ def edit_assignments(state, user, data, today):
     other_id = data.get('swap_id')
     if other_id:
         other = rows.get(other_id)
-        if (not other or other is row or other['date'] != row['date']
-                or other['event'] != row['event'] or assignment_version(other) != data.get('swap_version')):
-            raise Problem('A outra atribuição mudou ou pertence a outro turno.', 409)
+        if not other or other is row or assignment_version(other) != data.get('swap_version'):
+            raise Problem('A outra atribuição mudou. Atualize a página e tente novamente.', 409)
+        if other['date'] < today:
+            raise Problem('Só é possível trocar atribuições de hoje ou de datas futuras.', 409)
+        if row['owner'] == other['owner']:
+            raise Problem('Selecione duas pessoas diferentes.', 409)
         changes = [(row, other['owner'], other['name']), (other, row['owner'], row['name'])]
     else:
         target = next((u for u in state['users'] if u['active'] and u['id'] == data.get('account_id')), None)

@@ -143,8 +143,13 @@ function schedule(admin, canManage) {
     $('#calendar').innerHTML = months.map(m => {
       const cards = shown.filter(group => group[0].date.startsWith(m)).map(group => {
         const {date,event} = group[0];
-        return `<article class="card ${/^culto/i.test(event)?'special':''}"><header>
-          <time datetime="${date}">${day(date)}</time><h2>${escape(event)}</h2></header><ul>
+        return `<article class="card schedule-card ${/^culto/i.test(event)?'special':''}"><header>
+          <div><time datetime="${date}">${day(date)}</time><h2>${escape(event)}</h2></div>
+          ${canManage && date >= state.today ? `<details class="schedule-actions"><summary aria-label="Opções de ${escape(event)} em ${day(date)}">⋯</summary>
+            <div class="schedule-actions-menu">
+              <button type="button" data-schedule-action="swap" data-card="${escape(group[0].id)}">Trocar voluntários</button>
+              <button type="button" data-schedule-action="replace" data-card="${escape(group[0].id)}">Substituir voluntário</button>
+            </div></details>` : ''}</header><ul>
           ${group.map(row => {
             const mine = row.owner === state.user.id;
             return `<li${mine ? ' class="own-assignment"' : ''}><span class="ico" aria-hidden="true">${icons[row.role] || '•'}</span><span>
@@ -153,7 +158,6 @@ function schedule(admin, canManage) {
               <span class="pill ${row.confirmation ? 'pill--approved' : 'pill--open'}">
                 ${row.confirmation ? 'Confirmado' : 'Pendente'}</span>
               ${mine && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
-              ${canManage && row.date >= state.today ? `<button data-edit-assignment="${escape(row.id)}">Editar atribuição</button>` : ''}
             </span></li>`;
           }).join('')}</ul></article>`;
       });
@@ -168,8 +172,13 @@ function schedule(admin, canManage) {
         });
       };
     });
-    $('#calendar').querySelectorAll('[data-edit-assignment]').forEach(button => {
-      button.onclick = () => openAssignmentEditor(rows.find(row => row.id === button.dataset.editAssignment));
+    $('#calendar').querySelectorAll('[data-schedule-action]').forEach(button => {
+      button.onclick = () => {
+        const menu = button.closest('details');
+        menu.open = false;
+        const row = rows.find(item => item.id === button.dataset.card);
+        openAssignmentEditor(row, button.dataset.scheduleAction === 'swap', menu.querySelector('summary'));
+      };
     });
   }
 
@@ -182,48 +191,81 @@ function schedule(admin, canManage) {
     $('#search').dispatchEvent(new Event('input'));
   }
 
-  function openAssignmentEditor(row) {
-    $('#assignment-editor')?.remove();
-    const panel = document.createElement('section');
-    panel.id = 'assignment-editor';
-    panel.className = 'card panel stack';
+  function openAssignmentEditor(cardRow, isSwap, opener) {
+    const panel = document.createElement('dialog');
+    panel.className = 'assignment-dialog';
+    panel.setAttribute('aria-labelledby', 'assignment-dialog-title');
     const accounts = new Map(state.assignment_accounts.map(account => [account.id, account]));
     const qualified = (id, role) => accounts.get(id)?.skills.some(skill => normalize(skill) === normalize(role));
-    const replacements = state.assignment_accounts.filter(account => account.id !== row.owner && qualified(account.id, row.role));
-    const alternatives = rows.filter(item => item.id !== row.id && item.owner && item.date === row.date &&
-      item.event === row.event && item.owner !== row.owner &&
-      qualified(item.owner, row.role) && qualified(row.owner, item.role));
-    const hasCandidates = replacements.length || alternatives.length;
-    panel.innerHTML = `<h2 tabindex="-1">Editar atribuição</h2>
-      <p>${day(row.date)} · ${escape(row.event)} · ${escape(row.role)} · ${escape(row.name)}</p>
+    const slotLabel = row => `${day(row.date)} · ${escape(row.event)} · ${escape(row.role)}`;
+    const option = (id, label) => `<option value="${escape(id)}">${label}</option>`;
+    const sources = rows.filter(row => row.date === cardRow.date && row.event === cardRow.event &&
+      (!isSwap || accounts.has(row.owner)));
+    const options = sources.map(row => option(row.id, `${escape(row.name)} · ${escape(row.role)}`)).join('');
+    panel.innerHTML = `<h2 id="assignment-dialog-title">${isSwap ? 'Trocar voluntários' : 'Substituir voluntário'}</h2>
+      <p class="meta">${day(cardRow.date)} · ${escape(cardRow.event)}</p>
       <form id="assignment-edit-form">
-        <label>Pessoa que vai assumir<select name="target" required>
-          <option value="">Selecione</option>
-          ${replacements.map(account =>
-            `<option value="account:${escape(account.id)}">Substituir por ${escape(account.name)}</option>`).join('')}
-          ${row.owner ? alternatives.map(item =>
-            `<option value="assignment:${escape(item.id)}">Trocar com ${escape(item.name)} · ${escape(item.role)}</option>`).join('') : ''}
-        </select></label>
-        <p class="meta">${hasCandidates ? 'As atribuições alteradas ficam pendentes de confirmação.' :
-          'Nenhum voluntário ativo com a habilidade exigida está disponível para esta alteração.'}</p>
-        <div class="actions"><button class="primary" ${hasCandidates ? '' : 'disabled'}>Salvar alteração</button>
-          <button type="button" id="cancel-assignment-edit">Cancelar</button></div>
+        <label>Atribuição de origem<select name="source" required>${options}</select></label>
+        <label>${isSwap ? 'Atribuição para trocar' : 'Pessoa que vai assumir'}<select name="target" required></select></label>
+        <p class="meta assignment-empty" role="status" hidden></p>
+        <div class="assignment-review" aria-live="polite" hidden></div>
         <p class="form-error status error" role="alert"></p>
+        <div class="actions"><button type="button" class="cancel-assignment-edit">Cancelar</button>
+          <button class="primary" disabled>${isSwap ? 'Confirmar troca' : 'Confirmar substituição'}</button></div>
       </form>`;
-    $('#calendar').before(panel);
-    panel.querySelector('h2').focus();
-    $('#cancel-assignment-edit').onclick = () => {
+    screen.append(panel);
+    const sourceField = panel.querySelector('[name="source"]');
+    const targetField = panel.querySelector('[name="target"]');
+    const submit = panel.querySelector('.primary');
+    const review = panel.querySelector('.assignment-review');
+    const empty = panel.querySelector('.assignment-empty');
+    let candidates = new Map();
+
+    function updatePreview() {
+      const row = sources.find(item => item.id === sourceField.value);
+      const target = candidates.get(targetField.value);
+      submit.disabled = !target;
+      review.hidden = !target;
+      if (!target) return;
+      const changes = isSwap ? [[row,target.name],[target,row.name]] : [[row,target.name]];
+      review.innerHTML = changes.map(([slot, name]) => `<div><span class="meta">${slotLabel(slot)}</span>
+        <p>${escape(slot.name)} → <strong>${escape(name)}</strong></p></div>`).join('') +
+        `<p class="meta">${isSwap ? 'As duas atribuições ficam pendentes de confirmação.' : 'A atribuição fica pendente de confirmação.'}</p>`;
+    }
+
+    function updateCandidates() {
+      const row = sources.find(item => item.id === sourceField.value);
+      const available = !row ? [] : isSwap ? rows.filter(item => item.date >= state.today && item.owner !== row.owner &&
+        qualified(item.owner, row.role) && qualified(row.owner, item.role)) :
+        state.assignment_accounts.filter(account => account.id !== row.owner && qualified(account.id, row.role));
+      candidates = new Map(available.map(item => [item.id,item]));
+      targetField.innerHTML = option('', 'Selecione') + available.map(item =>
+        option(item.id, isSwap ? `${slotLabel(item)} · ${escape(item.name)}` : escape(item.name))).join('');
+      targetField.disabled = !available.length;
+      empty.hidden = !!available.length;
+      empty.textContent = isSwap ? 'Nenhuma atribuição tem habilidades compatíveis nos dois sentidos.' :
+        'Nenhum voluntário ativo tem a habilidade exigida.';
+      updatePreview();
+    }
+
+    sourceField.onchange = updateCandidates;
+    targetField.onchange = updatePreview;
+    panel.querySelector('.cancel-assignment-edit').onclick = () => panel.close();
+    panel.onclose = () => {
       panel.remove();
-      [...$('#calendar').querySelectorAll('[data-edit-assignment]')]
-        .find(button => button.dataset.editAssignment === row.id)?.focus();
+      if (opener.isConnected) opener.focus();
     };
-    bind('assignment-edit-form', async ({target}) => {
-      const [kind, id] = target.split(':');
-      const swap = kind === 'assignment' && alternatives.find(item => item.id === id);
+    bind('assignment-edit-form', async ({source, target}) => {
+      const row = sources.find(item => item.id === source);
+      const selected = candidates.get(target);
+      if (!row || !selected) return;
       await api('edit_assignment', {id:row.id, version:assignmentVersion(row),
-        ...(swap ? {swap_id:swap.id, swap_version:assignmentVersion(swap)} : {account_id:id})});
-      await reloadCalendar('Escala atualizada.');
+        ...(isSwap ? {swap_id:selected.id, swap_version:assignmentVersion(selected)} : {account_id:selected.id})});
+      panel.close();
+      await reloadCalendar(isSwap ? 'Troca concluída. As duas atribuições aguardam confirmação.' : 'Voluntário substituído.');
     });
+    updateCandidates();
+    panel.showModal();
   }
   for (const field of document.querySelectorAll('.tools input,.tools select')) field.oninput = filter;
   if (admin) $('#open-import').onclick = importView;
