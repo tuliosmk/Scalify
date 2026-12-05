@@ -261,6 +261,7 @@ async function refresh(message) {
 function render() {
   const user = state.user;
   $('#logout').hidden = !user;
+  $('.brand').classList.toggle('brand--login', !user);
   nav.hidden = !user;
   const profile = $('#profile');
   const version = $('#release-version');
@@ -274,10 +275,12 @@ function render() {
     version.onclick = () => releaseDialog(false);
   }
   if (!user) {
-    screen.innerHTML = `<section class="login card panel">
-      ${hero('Escala da Mídia','Entre para consultar a escala e acompanhar as trocas.')}
-      <form id="login"><label>Usuário<input name="login" autocomplete="username" required></label>
-      <label>Senha<input type="password" name="password" autocomplete="current-password" required></label>
+    screen.innerHTML = `<section class="login card panel" aria-labelledby="login-title">
+      <div class="login-brand"><img src="/scalify-icone-01.svg" alt="" width="52" height="52"><span>Scalify</span></div>
+      <h1 id="login-title">Painel de Escalas</h1>
+      <p class="meta">Consulte suas escalas e acompanhe os pedidos de troca.</p>
+      <form id="login"><label>Usuário<input name="login" autocomplete="username" placeholder="Seu usuário" required></label>
+      <label>Senha<input type="password" name="password" autocomplete="current-password" placeholder="Sua senha" required></label>
       <button class="primary">Entrar</button><p class="form-error status error" role="alert"></p></form>
       ${state.demo ? '<p class="meta">Teste com admin, rebeca ou cassia. Senha de demonstração: teste1234.</p>' : ''}</section>`;
     bind('login', async fields => { await api('login', fields); active = 'schedule'; await refresh(); });

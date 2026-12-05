@@ -1,5 +1,9 @@
 # Histórico do Scalify
 
+## 0.3.2
+
+- Nova tela de login Painel de Escalas, com a marca Scalify e campos legíveis nos temas claro e escuro.
+
 ## 0.3.1
 
 - O Mural pausa novas ofertas enquanto uma decisão está pendente. Recusar a oferta reabre o pedido.
