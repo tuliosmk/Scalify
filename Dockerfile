@@ -6,7 +6,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --system --uid 10001 --create-home scalify
 
-COPY app.js style.css index.html server.py cloud_store.py sample.json start.sh ./
+COPY app.js style.css index.html server.py avatar_store.py cloud_store.py sample.json start.sh CHANGELOG.md ./
 USER scalify
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=12s --start-period=15s --retries=3 \

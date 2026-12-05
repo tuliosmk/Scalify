@@ -21,6 +21,100 @@ let state = {};
 let active = 'schedule';
 let compatibleOnly = false;
 
+const preference = matchMedia('(prefers-color-scheme: dark)');
+let themeOverride;
+try { themeOverride = localStorage.getItem('scalify-theme'); } catch {}
+function applyTheme() {
+  const dark = themeOverride ? themeOverride === 'dark' : preference.matches;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('#theme').setAttribute('aria-pressed', String(dark));
+  $('#theme').textContent = dark ? 'Modo claro' : 'Modo escuro';
+}
+$('#theme').onclick = () => {
+  themeOverride = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  try { localStorage.setItem('scalify-theme', themeOverride); } catch {}
+  applyTheme();
+};
+preference.addEventListener('change', applyTheme);
+applyTheme();
+
+const avatar = (id, name) => `<span class="avatar" aria-hidden="true">
+  ${escape(name.trim().split(/\s+/).slice(0,2).map(word => word[0]).join('').toUpperCase())}
+  ${state.avatars?.[id] ? `<img loading="lazy" alt="" src="/api/avatar/${encodeURIComponent(id)}?v=${encodeURIComponent(state.avatars[id].split('/').pop())}">` : ''}</span>`;
+document.addEventListener('error', event => {
+  if (event.target.matches?.('.avatar img')) event.target.remove();
+}, true);
+
+function releaseDialog(unseen) {
+  const releases = state.releases || [];
+  if (!releases.length || document.querySelector('.release-dialog')) return;
+  const last = releases.findIndex(entry => entry.version === state.seen_release);
+  const entries = unseen && last >= 0 ? releases.slice(0,last) : releases;
+  if (!entries.length) return;
+  const dialog = document.createElement('dialog');
+  dialog.className = 'assignment-dialog release-dialog';
+  dialog.setAttribute('aria-labelledby', 'release-title');
+  dialog.innerHTML = `<h2 id="release-title">${unseen ? 'O que há de novo' : 'Histórico de versões'}</h2>
+    ${entries.map(entry => `<section><h3>v${escape(entry.version)}</h3><ul>${entry.notes.map(note =>
+    `<li>${escape(note)}</li>`).join('')}</ul></section>`).join('')}
+    <p class="status error" role="alert"></p><button type="button" class="primary">${unseen ? 'Continuar' : 'Fechar'}</button>`;
+  dialog.onclose = () => dialog.remove();
+  if (unseen) dialog.oncancel = event => event.preventDefault();
+  dialog.querySelector('button').onclick = event => run(event.currentTarget, async () => {
+    if (unseen) {
+      await api('see_release', {version:releases[0].version});
+      state.seen_release = releases[0].version;
+    }
+    dialog.close();
+  }, dialog.querySelector('[role="alert"]'));
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function profileView() {
+  const user = state.user;
+  screen.innerHTML = hero('Perfil','Gerencie a foto que aparece nas escalas e no Mural.') + `
+    <section class="card panel stack"><div class="profile-photo">${avatar(user.id,user.name)}</div>
+    <h2>${escape(user.name)}</h2>
+    ${state.avatars_enabled ? `<form id="avatar-form">
+      <label>Foto de perfil<input name="photo" type="file" accept="image/jpeg,image/png,image/webp" required></label>
+      <div class="actions"><button class="primary">Salvar foto</button>
+      ${state.avatars?.[user.id] ? '<button type="button" id="remove-avatar">Remover foto</button>' : ''}</div>
+      <p class="form-error status error" role="alert"></p></form>` :
+      '<p class="meta">O armazenamento de fotos ainda não está configurado neste ambiente.</p>'}</section>`;
+  if (!state.avatars_enabled) return;
+  const field = $('#avatar-form').elements.photo;
+  let previewUrl;
+  field.onchange = () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    const [file] = field.files;
+    if (!file || file.size > 4_000_000) return;
+    previewUrl = URL.createObjectURL(file);
+    const area = $('.profile-photo .avatar');
+    area.querySelector('img')?.remove();
+    const preview = new Image();
+    preview.alt = '';
+    preview.onload = preview.onerror = () => URL.revokeObjectURL(preview.src);
+    preview.src = previewUrl;
+    area.append(preview);
+  };
+  bind('avatar-form', async ({photo}) => {
+    if (photo.size > 4_000_000) throw new Error('Selecione uma imagem de até 4 MB.');
+    const encoded = await new Promise((resolve,reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.split(',')[1]);
+      reader.onerror = () => reject(new Error('Não foi possível abrir a foto.'));
+      reader.readAsDataURL(photo);
+    });
+    await api('set_avatar', {image:encoded});
+    await refresh('Foto atualizada.');
+  });
+  if ($('#remove-avatar')) $('#remove-avatar').onclick = event => run(event.currentTarget, async () => {
+    await api('set_avatar', {remove:true});
+    await refresh('Foto removida.');
+  }, $('#avatar-form .form-error'));
+}
+
 async function api(path, data) {
   const response = await fetch('/api/' + path, data === undefined ? {} : {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
@@ -74,15 +168,24 @@ async function refresh(message) {
   state = await api('state');
   render();
   notice(message);
+  if (state.user && state.releases?.[0]?.version !== state.seen_release) releaseDialog(true);
 }
 
 function render() {
   const user = state.user;
   $('#logout').hidden = !user;
   nav.hidden = !user;
-  $('#profile').textContent = user
-    ? user.name + ' · ' + roleNames[user.role]
-    : 'Mídia Verbo Janga';
+  const profile = $('#profile');
+  const version = $('#release-version');
+  profile.hidden = !user;
+  version.hidden = !user || !state.releases?.length;
+  if (user) {
+    profile.innerHTML = `${avatar(user.id,user.name)} <span>${escape(user.name)}</span>`;
+    profile.setAttribute('aria-label', 'Abrir perfil de ' + user.name);
+    profile.onclick = () => { active = 'profile'; render(); };
+    if (!version.hidden) version.textContent = 'v' + state.releases[0].version;
+    version.onclick = () => releaseDialog(false);
+  }
   if (!user) {
     screen.innerHTML = `<section class="login card panel">
       ${hero('Escala da Mídia','Entre para consultar a escala e acompanhar as trocas.')}
@@ -101,6 +204,7 @@ function render() {
   if (active === 'schedule') schedule(admin, canManage);
   if (active === 'wall') wall(admin);
   if (active === 'settings') settings(admin);
+  if (active === 'profile') profileView();
 }
 
 function bind(id, fn) {
@@ -125,7 +229,26 @@ function schedule(admin, canManage) {
       <label>Culto ou turno<select id="event"><option value="">Todos</option>${events.map(e=>`<option>${escape(e)}</option>`).join('')}</select></label>
       ${admin ? '<button id="open-import" class="primary">Importar escala</button>' : ''}
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="mine" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Minhas atribuições</label>
-    </section><div id="calendar"></div>`;
+    </section><div id="direct-reviews"></div><div id="calendar"></div>`;
+  const reviews = state.direct_reviews || [];
+  if (reviews.length) {
+    const labels = {pending:'Aguardando aprovação', approved:'Aprovado', rejected:'Recusado'};
+    $('#direct-reviews').innerHTML = `<details class="panel card stack" ${reviews.some(item => item.status === 'pending') ? 'open' : ''}>
+      <summary><strong>Pedidos de alteração na escala</strong></summary>
+      ${[...reviews].reverse().map(item => `<article class="direct-review"><b>${labels[item.status]} · ${escape(item.requested_by)}</b>
+        ${item.changes.map(change => `<div>${day(change.date)} · ${escape(change.event)} · ${escape(change.role)}:
+          ${escape(change.before)} → ${escape(change.after)}</div>`).join('')}
+        ${admin && item.status === 'pending' && item.requester !== state.user.id ? `<div class="actions">
+          <button class="primary" data-review="approved" data-review-id="${escape(item.id)}">Aprovar</button>
+          <button data-review="rejected" data-review-id="${escape(item.id)}">Recusar</button></div>` : ''}
+        <p class="form-error status error" role="alert"></p></article>`).join('')}</details>`;
+    $('#direct-reviews').querySelectorAll('[data-review]').forEach(button => {
+      button.onclick = () => run(button, async () => {
+        await api('review_direct_change', {id:button.dataset.reviewId, decision:button.dataset.review});
+        await reloadCalendar(button.dataset.review === 'approved' ? 'Alteração aprovada.' : 'Pedido recusado.');
+      }, button.closest('article').querySelector('.form-error'));
+    });
+  }
   function filter() {
     const search = normalize($('#search').value.trim());
     const selectedMonth = $('#month').value;
@@ -160,7 +283,7 @@ function schedule(admin, canManage) {
           ${visibleRows.map(row => {
             const mine = row.owner === state.user.id;
             return `<li${mine ? ' class="own-assignment"' : ''}><span class="ico" aria-hidden="true">${icons[row.role] || '•'}</span><span>
-              <strong>${escape(row.role)}</strong><b class="line">${escape(row.name)}</b>
+              <strong>${escape(row.role)}</strong><b class="person-with-avatar line">${avatar(row.owner,row.name)} ${escape(row.name)}</b>
               ${mine ? '<span class="assignment-label">Sua atribuição</span>' : ''}
               <span class="pill ${row.cancelled ? 'pill--outdated' : row.confirmation ? 'pill--approved' : 'pill--open'}">
                 ${row.cancelled ? 'Cancelada' : row.confirmation ? 'Confirmado' : 'Pendente'}</span>
@@ -269,10 +392,10 @@ function schedule(admin, canManage) {
       const row = sources.find(item => item.id === source);
       const selected = candidates.get(target);
       if (!row || !selected) return;
-      await api('edit_assignment', {id:row.id, version:assignmentVersion(row),
+      const result = await api('edit_assignment', {id:row.id, version:assignmentVersion(row),
         ...(isSwap ? {swap_id:selected.id, swap_version:assignmentVersion(selected)} : {account_id:selected.id})});
       panel.close();
-      await reloadCalendar(isSwap ? 'Troca concluída. As duas atribuições aguardam confirmação.' : 'Voluntário substituído.');
+      await reloadCalendar(result.pending ? 'Pedido enviado. A escala aguarda aprovação de outro Admin ou Owner.' : isSwap ? 'Troca concluída. As duas atribuições aguardam confirmação.' : 'Voluntário substituído.');
     });
     updateCandidates();
     panel.showModal();
@@ -471,9 +594,9 @@ function wall(admin) {
       const canModerate = admin && request.owner !== state.user.id && !offered;
       return `<article class="card panel stack swap-card"><span class="pill pill--${escape(request.status)}">${expired ? 'Encerrado por data' : status[request.status]}</span>
         <h2>${day(row.date)} · ${escape(row.event)}</h2>
-        <div class="line">${icons[row.role]||''} ${escape(row.role)} · ${escape(row.name)}</div>
+        <div class="person-with-avatar line">${avatar(request.owner,row.name)} ${icons[row.role]||''} ${escape(row.role)} · ${escape(row.name)}</div>
         ${request.reason?`<div class="meta line">${escape(request.reason)}</div>`:''}
-        ${request.approved?`<div class="own line">Assumiu: ${escape(request.approved)} · Aprovação: ${escape(request.approved_by)}</div>`:''}
+        ${request.approved?`<div class="own line">Assumiu: ${avatar(request.approved_id,request.approved)} ${escape(request.approved)} · Aprovação: ${escape(request.approved_by)}</div>`:''}
         ${open?request.offers.map(offer=>`<div class="offer"><span class="line">${escape(offer.name)} · Oferta pendente</span>
           ${canModerate?`<button class="primary" data-action="approve" data-id="${request.id}" data-offer="${offer.id}">Aprovar</button>`:''}</div>`).join(''):''}
         <div class="actions">${canOffer?`<button class="primary" data-action="offer" data-id="${request.id}">Oferecer-me</button>`:''}
@@ -718,5 +841,3 @@ $('#logout').onclick = event => run(event.currentTarget, async () => {
   await refresh();
 });
 refresh().catch(error => notice(error.message, true));
-
-

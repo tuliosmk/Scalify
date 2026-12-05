@@ -18,6 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import avatar_store
+
 ROOT = Path(__file__).resolve().parent
 COOKIE = 'vj_session'
 ROLES = ('Redação', 'Foto', 'Vídeo', 'Vídeo Reels', 'Vídeo TV', 'Designer', 'Supervisão')
@@ -332,7 +334,7 @@ def assign(row, account_id, name):
         row.pop('confirmation', None)
 
 
-def edit_assignments(state, user, data, today):
+def edit_assignments(state, user, data, today, approver=None):
     rows = {row['id']: row for row in state['rows']}
     row = rows.get(data.get('id'))
     if not row or assignment_version(row) != data.get('version'):
@@ -371,6 +373,17 @@ def edit_assignments(state, user, data, today):
         if slot in occupied:
             raise Problem('Este voluntário já está nesta função no mesmo culto.', 409)
         occupied.add(slot)
+    involved = any(user['id'] in (r['owner'], account_id) for r, account_id, _ in changes)
+    if involved and not approver:
+        queue = state.setdefault('direct_reviews', [])
+        command = {key: data.get(key) for key in ('id', 'version', 'swap_id', 'swap_version', 'account_id')}
+        if any(item['status'] == 'pending' and item['command'] == command for item in queue):
+            raise Problem('Esta alteração já aguarda aprovação.', 409)
+        queue.append(dict(id=secrets.token_hex(12), requester=user['id'], requested_by=user['name'],
+                          command=command, status='pending',
+                          changes=[dict(date=r['date'], event=r['event'], role=r['role'],
+                                        before=r['name'], after=name) for r, _, name in changes]))
+        return {'pending': True}
     edited = []
     for r, account_id, name in changes:
         if (r['owner'], r['name']) == (account_id, name):
@@ -381,12 +394,13 @@ def edit_assignments(state, user, data, today):
         assign(r, account_id, name)
     if edited:
         state.setdefault('assignment_edits', []).append(dict(
-            actor=user['id'], at=datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat(), changes=edited))
+            actor=user['id'], approved_by=approver, at=datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat(), changes=edited))
         state['revision'] = state.get('revision', 0) + 1
         edited_ids = {item['id'] for item in edited}
         for request in state['requests']:
             if request['status'] == 'open' and request['row']['id'] in edited_ids:
                 request['status'] = 'outdated'
+    return {}
 
 
 def change_activity_status(state, user, data, today, cancel):
@@ -449,6 +463,12 @@ def import_review(rows, people, users):
     return list(pending.values())
 
 
+def release_notes():
+    markdown = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
+    return [dict(version=entry[0], notes=[line[2:] for line in entry[1].splitlines() if line.startswith('- ')])
+            for entry in re.findall(r'^## (\d+\.\d+\.\d+)\s*\n(.*?)(?=^## |\Z)', markdown, re.M | re.S)]
+
+
 def action(path, data, state, token):
     users, rows, requests = (state[key] for key in ('users', 'rows', 'requests'))
     sessions = state['sessions']
@@ -483,6 +503,11 @@ def action(path, data, state, token):
     today = datetime.now(ZoneInfo('America/Sao_Paulo')).date().isoformat()
     if path == 'state':
         return dict(user=public(user), rows=rows, requests=requests, today=today,
+                    avatars={u['id']: u['avatar'] for u in users if u['active'] and u.get('avatar')},
+                    avatars_enabled=bool(avatar_store.credentials()[1]), releases=release_notes(), seen_release=user.get('seen_release'),
+                    direct_reviews=[{key:value for key,value in item.items() if key != 'command'}
+                                    for item in state.get('direct_reviews', [])
+                                    if admin or item['requester'] == user['id']],
                     assignment_accounts=[{'id': u['id'], 'name': u['name'], 'skills': u.get('skills', [])} for u in users if u['active']]
                     if admin or supervisor else [],
                     users=[public(u) | {'email': u.get('email', '')} for u in users if admin or (supervisor and (u['id'] == user['id'] or u['role'] == 'volunteer'))] if admin or supervisor else [],
@@ -490,6 +515,32 @@ def action(path, data, state, token):
                     pending_people=[person for person in people.values() if not person['account_id']],
                     linked_people=[person for person in people.values() if person['account_id']] if admin else [],
                     skills=list(dict.fromkeys([*ROLES, *(r['role'] for r in rows), *(skill for u in users for skill in u.get('skills', []))]))), None
+    if path == 'avatar':
+        target = next((u for u in users if u['active'] and u['id'] == data.get('id')), None)
+        if not target or not target.get('avatar'):
+            raise Problem('Foto indisponível.', 404)
+        return target['avatar'], None
+    if path == 'set_avatar':
+        if not avatar_store.credentials()[1]:
+            raise Problem('O armazenamento de fotos ainda não está configurado.', 503)
+        previous = user.get('avatar')
+        if data.get('remove') is True:
+            user.pop('avatar', None)
+        else:
+            try:
+                content = avatar_store.prepare_image(data.get('image'))
+            except ValueError as error:
+                raise Problem(str(error)) from error
+            name = user['id'] + '/' + secrets.token_hex(16) + '.jpg'
+            avatar_store.storage_request('POST', avatar_store.object_path(name), content)
+            user['avatar'] = name
+        return {'previous': previous}, None
+    if path == 'see_release':
+        current = release_notes()[0]['version']
+        if data.get('version') != current:
+            raise Problem('Atualize a página para ver a versão atual.', 409)
+        user['seen_release'] = current
+        return {}, None
     if path == 'logout':
         del sessions[token]
         state['drafts'].pop(token, None)
@@ -501,7 +552,26 @@ def action(path, data, state, token):
     if path == 'edit_assignment':
         if not (admin or supervisor):
             raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
-        edit_assignments(state, user, data, today)
+        return edit_assignments(state, user, data, today), None
+    elif path == 'review_direct_change':
+        if not admin:
+            raise Problem('Esta decisão é exclusiva de Admin ou Owner.', 403)
+        item = next((entry for entry in state.get('direct_reviews', [])
+                     if entry['id'] == data.get('id') and entry['status'] == 'pending'), None)
+        if not item:
+            raise Problem('Este pedido já foi decidido ou não existe.', 409)
+        if item['requester'] == user['id']:
+            raise Problem('Outro Admin ou Owner precisa decidir sobre este pedido.', 403)
+        decision = data.get('decision')
+        if decision not in ('approved', 'rejected'):
+            raise Problem('Selecione uma decisão válida.')
+        if decision == 'approved':
+            requester = next((u for u in users if u['id'] == item['requester'] and u['active']
+                              and u['role'] in ADMIN_ROLES | {'supervisor'}), None)
+            if not requester:
+                raise Problem('O solicitante não possui mais acesso administrativo.', 409)
+            edit_assignments(state, requester, item['command'], today, approver=user['id'])
+        item.update(status=decision, decided_by=user['id'], decided_at=now)
     elif path in ('cancel_assignment', 'restore_assignment'):
         if not (admin or supervisor):
             raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
@@ -739,7 +809,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', mime + '; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'")
         if token is not None:
             secure = '; Secure' if self.server.secure_cookie else ''
             age = 43200 if token else 0
@@ -779,13 +849,15 @@ class Handler(BaseHTTPRequestHandler):
                 if re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', revision):
                     body = body.replace(b'src="app.js"', f'src="app.js?v={revision}"'.encode())
             self.reply(200, body, mime)
+        elif match := re.fullmatch(r'/api/avatar/([a-f0-9]+)', path):
+            self.api('avatar', {'id': match[1]})
         elif self.path == '/api/state':
             self.api('state', {})
         else:
             self.reply(404, b'{}')
 
     def do_POST(self):
-        if not self.path.startswith('/api/') or self.path == '/api/state':
+        if not self.path.startswith('/api/') or self.path in ('/api/state', '/api/avatar'):
             return self.reply(404, b'{}')
         if self.headers.get_content_type() != 'application/json':
             return self.reply(415, b'{}')
@@ -803,18 +875,31 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, path, data):
         cookie = SimpleCookie(self.headers.get('Cookie', ''))
         token = cookie[COOKIE].value if COOKIE in cookie else None
+        writable = path not in ('state', 'avatar')
         try:
             if self.server.cloud:
-                body, token = self.server.cloud.run(lambda state: action(path, data, state, token), path != 'state')
+                body, token = self.server.cloud.run(lambda state: action(path, data, state, token), writable)
             else:
                 with closing(sqlite3.connect(self.server.db)) as connection, connection:
-                    if path != 'state':
+                    if writable:
                         connection.execute('BEGIN IMMEDIATE')
                     state = json.loads(connection.execute('SELECT state FROM app WHERE id=1').fetchone()[0])
                     body, token = action(path, data, state, token)
-                    if path != 'state':
+                    if writable:
                         connection.execute('UPDATE app SET state=? WHERE id=1', (json.dumps(state),))
+            if path == 'avatar':
+                content = avatar_store.storage_request('GET', 'authenticated/' + avatar_store.object_path(body))
+                return self.reply(200, content, 'image/jpeg')
+            if path == 'set_avatar':
+                previous = body.pop('previous')
+                if previous:
+                    try:
+                        avatar_store.storage_request('DELETE', avatar_store.object_path(previous))
+                    except avatar_store.AvatarStorageError:
+                        self.log_error('Não foi possível remover um avatar substituído.')
             self.reply(200, json.dumps(body).encode(), token=token)
+        except avatar_store.AvatarStorageError as error:
+            self.reply(503, json.dumps({'error': str(error)}).encode())
         except Problem as error:
             self.reply(error.status, json.dumps({'error': str(error)}).encode())
         except (KeyError, TypeError, ValueError):
@@ -897,5 +982,3 @@ def main():
 
 if __name__ == '__main__':
     main()
-
-
