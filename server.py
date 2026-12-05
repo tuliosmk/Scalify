@@ -83,7 +83,7 @@ def text_rows(text):
     if not lines:
         return []
     if all(line.startswith('|') for line in lines):
-        return [[cell.strip() for cell in line.strip('|').split('|')] for line in lines
+        return [[re.sub(r'^\*\*(.*?)\*\*$', r'\1', cell.strip()) for cell in line.strip('|').split('|')] for line in lines
                 if not re.fullmatch(r'[|\s:\-]+', line)]
     for delimiter in ('\t', ';', ','):
         if delimiter in lines[0]:
@@ -149,7 +149,7 @@ def validate(rows, users):
                {'funcao', 'subdepartamento'}, {'voluntario', 'nome', 'pessoa'})
     columns = [next((i for i, value in enumerate(rows[0]) if normalize(value) in options), None)
                for options in aliases]
-    has_header = any(index is not None for index in columns)
+    has_header = columns[0] is not None
     if has_header and None in columns:
         raise Problem('Use os cabeçalhos Data, Turno, Função (ou Subdepartamento) e Voluntário.')
     roles = {normalize(role): role for role in ROLES}
@@ -227,6 +227,98 @@ def import_people(state, rows):
 
 def assignment_key(row):
     return [row[key] for key in ('date', 'event', 'role', 'name')]
+
+
+def import_key(row):
+    return (row['date'], *(normalize(row[key]) for key in ('event', 'role', 'name')))
+
+
+def import_plan(incoming, rows, requests, today):
+    by_id = {row['id']: row for row in rows}
+    published, originals, slots = {}, {}, {}
+    for row in rows:
+        key = import_key(row)
+        published[key] = row
+        slots.setdefault(key[:3], []).append(row)
+        if source := row.get('manual_source'):
+            originals[(source[0], *(normalize(value) for value in source[1:]))] = row
+    for request in requests:
+        if request['status'] == 'approved' and request['row']['id'] in by_id:
+            originals[import_key(request['row'])] = by_id[request['row']['id']]
+    plan = []
+    for row in incoming:
+        key = import_key(row)
+        if row['date'] < today:
+            plan.append(dict(row, kind='past'))
+            continue
+        candidates = slots.get(key[:3], [])
+        current = published.get(key) or originals.get(key) or next(
+            (candidate for candidate in candidates if row['owner'] and candidate['owner'] == row['owner']), None)
+        if current:
+            plan.append(dict(row, kind='same', current=current['name'], cancelled=bool(current.get('cancelled'))))
+        elif candidates:
+            plan.append(dict(row, kind='conflict', targets=[
+                {k: candidate[k] for k in ('id', 'name')}
+                | {'cancelled': bool(candidate.get('cancelled')), 'confirmed': bool(candidate.get('confirmation'))}
+                for candidate in candidates]))
+        else:
+            plan.append(dict(row, kind='new'))
+    return plan
+
+
+def apply_import(state, plan, decisions, actor):
+    if not isinstance(decisions, dict):
+        raise Problem('Confira as decisões da prévia.')
+    if set(decisions) - {str(i) for i, row in enumerate(plan) if row['kind'] == 'conflict'}:
+        raise Problem('Revise as divergências antes de publicar.', 409)
+    rows = state['rows']
+    existing = {row['id']: row for row in rows}
+    replacements, additions, changes = {}, [], []
+    for index, entry in enumerate(plan):
+        kind = entry['kind']
+        if kind in ('past', 'same'):
+            continue
+        decision = decisions.get(str(index), 'keep') if kind == 'conflict' else 'add'
+        if decision == 'keep':
+            continue
+        row = {key: entry[key] for key in ('date', 'event', 'role', 'name', 'owner')}
+        if decision == 'add':
+            additions.append(dict(row, id=secrets.token_hex(12)))
+            continue
+        if decision not in {target['id'] for target in entry['targets']} or decision in replacements:
+            raise Problem('Escolha uma atribuição diferente para cada substituição.')
+        previous = existing[decision]
+        replacement = dict(previous)
+        replacement.setdefault('manual_source', assignment_key(previous))
+        assign(replacement, row['owner'], row['name'])
+        replacements[decision] = replacement
+        changes.append(dict(id=decision, previous=previous['owner'], previous_name=previous['name'],
+                            account_id=row['owner'], name=row['name']))
+    if not replacements and not additions:
+        return dict(added=0, replaced=0)
+    updated = [replacements.get(row['id'], row) for row in rows] + additions
+    changed = set(replacements) | {row['id'] for row in additions}
+    identities = {}
+    for row in updated:
+        slot = import_key(row)[:3]
+        keys = [slot + ('name', normalize(row['name']))]
+        if row['owner']:
+            keys.append(slot + ('owner', row['owner']))
+        for key in keys:
+            ids = identities.setdefault(key, [])
+            if ids and (row['id'] in changed or any(i in changed for i in ids)):
+                raise Problem('A revisão deixaria a mesma pessoa duas vezes na mesma função e turno.', 409)
+            ids.append(row['id'])
+    state['rows'] = updated
+    state['revision'] = state.get('revision', 0) + 1
+    if changes:
+        state.setdefault('assignment_edits', []).append(dict(
+            actor=actor, at=datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat(),
+            source='import', changes=changes))
+        for request in state['requests']:
+            if request['status'] == 'open' and request['row']['id'] in replacements:
+                request['status'] = 'outdated'
+    return dict(added=len(additions), replaced=len(replacements))
 
 
 def assignment_version(row):
@@ -561,66 +653,30 @@ def action(path, data, state, token):
             if person:
                 row['owner'] = person['account_id']
         draft_id = secrets.token_hex(12)
-        state['drafts'][token] = dict(id=draft_id, rows=draft, revision=state.get('revision', 0))
-        return dict(rows=draft, id=draft_id, pending=import_review(draft, people, users)), None
+        plan = import_plan(draft, rows, requests, today)
+        state['drafts'][token] = dict(id=draft_id, rows=draft, plan=plan, today=today, revision=state.get('revision', 0))
+        return dict(rows=plan, id=draft_id, pending=import_review(
+            [row for row in plan if row['kind'] in ('new', 'conflict')], people, users)), None
     elif path == 'publish':
         draft = state['drafts'].get(token)
         if not draft or data.get('id') != draft['id']:
             raise Problem('Revise uma prévia antes de publicar.')
-        if draft['revision'] != state.get('revision', 0):
-            raise Problem('A escala mudou após a prévia. Gere uma nova prévia antes de publicar.', 409)
+        if draft.get('today') != today or draft['revision'] != state.get('revision', 0):
+            raise Problem('A escala ou a data mudou após a prévia. Gere uma nova prévia antes de publicar.', 409)
         incoming = draft['rows']
-        months = {r['date'][:7] for r in incoming}
-        existing = {(r['date'], r['event'], r['role'], r['name']): r for r in rows}
         for row in incoming:
-            previous = existing.get(tuple(row[k] for k in ('date', 'event', 'role', 'name')))
-            row['id'] = previous['id'] if previous else secrets.token_hex(12)
             person = people.get(import_person_id(row['name']))
-            if previous and previous.get('owner'):
-                row['owner'] = previous['owner']
-            else:
-                row['owner'] = person['account_id'] if person else assigned_account(users, row['name'])
-        source_keys = [assignment_key(row) for row in incoming]
-        # Replay approved transfers in approval order on the newly imported assignments.
-        for request in sorted((r for r in reversed(requests) if r['status'] == 'approved'),
-                              key=lambda r: r.get('approved_at', 0)):
-            original = request['row']
-            match = next((r for r in incoming if r['date'] == original['date'] and
-                          all(normalize(r[k]) == normalize(original[k]) for k in ('event', 'role', 'name'))), None)
-            if match:
-                assignee = request.get('approved_id') or assigned_account(users, request['approved'])
-                match.update(id=original['id'], name=request['approved'], owner=assignee)
-        # Preserve edits to the originally imported assignment, even if the input still names the old volunteer.
-        by_id = {r['id']: r for r in rows}
-        by_source = {tuple(r['manual_source']): r for r in rows if 'manual_source' in r}
-        for row, source in zip(incoming, source_keys):
-            edited = (by_source.get(tuple(source)) or by_id.get(row['id'])
-                      or existing.get(tuple(assignment_key(row))))
-            if edited and 'manual_source' in edited:
-                row.update(id=edited['id'], name=edited['name'], owner=edited['owner'],
-                           manual_source=edited['manual_source'])
-        # Preserve identity and confirmation only for the same assignment.
-        for row in incoming:
-            previous = by_id.get(row['id']) or existing.get(tuple(assignment_key(row)))
-            if previous and assignment_key(row) == assignment_key(previous) and row['owner'] == previous['owner']:
-                row['id'] = previous['id']
-                for key in ('assignment_version', 'confirmation', 'manual_source', 'cancelled'):
-                    if key in previous:
-                        row[key] = previous[key]
-            elif previous:
-                row['assignment_version'] = secrets.token_hex(12)
-        if len({r['id'] for r in incoming}) != len(incoming):
-            raise Problem('A importação contém versões duplicadas de uma atribuição editada. Revise as linhas antes de publicar.', 409)
-        incoming_ids = {r['id'] for r in incoming}
-        state['rows'] = [r for r in rows if r['date'][:7] not in months
-                         or (r.get('cancelled') and r['id'] not in incoming_ids)] + incoming
+            row['owner'] = person['account_id'] if person else assigned_account(users, row['name'])
+        plan = import_plan(incoming, rows, requests, today)
+        if plan != draft.get('plan'):
+            raise Problem('Os dados mudaram após a prévia. Gere uma nova prévia antes de publicar.', 409)
+        decisions = data.get('decisions', {})
+        if isinstance(decisions, dict) and any(value != 'keep' for value in decisions.values()) and data.get('confirmed') is not True:
+            raise Problem('Confirme as alterações antes de publicar.')
+        result = apply_import(state, plan, decisions, user['id'])
         state['import_people'] = import_people({'import_people': people}, state['rows'])
-        state['revision'] = state.get('revision', 0) + 1
-        valid_ids = {r['id']: r['owner'] for r in state['rows']}
-        for request in requests:
-            if request['status'] == 'open' and valid_ids.get(request['row']['id']) != request['owner']:
-                request['status'] = 'outdated'
         del state['drafts'][token]
+        return result, None
     elif path == 'request':
         row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
         if not row:

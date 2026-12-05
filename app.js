@@ -367,21 +367,55 @@ function importView() {
       notice('Selecione a aba e gere a prévia.');
       return;
     }
-    const months = [...new Set(result.rows.map(row => row.date.slice(0,7)))].sort();
+    const counts = result.rows.reduce((all, row) => {
+      all[row.kind]++;
+      return all;
+    }, {new:0, same:0, past:0, conflict:0});
+    const statuses = {new:'Adicionar', same:'Preservar', past:'Ignorada · data passada'};
     $('#preview').innerHTML = `<section class="card panel stack">
-      <h2>Prévia da publicação</h2><div class="table" tabindex="0">
-      <table><thead><tr><th>Data</th><th>Culto ou turno</th><th>Função</th><th>Voluntário</th></tr></thead><tbody>
-      ${result.rows.map(row=>`<tr><td>${day(row.date)}</td><td>${escape(row.event)}</td><td>${escape(row.role)}</td><td>${escape(row.name)}</td></tr>`).join('')}
-      </tbody></table></div><p class="meta">${result.rows.length} atribuições. A publicação substitui os dados dos meses incluídos e reaplica as trocas aprovadas quando encontra a atribuição original. Meses: ${months.map(month).join(', ')}.</p>
-      ${result.pending?.length ? `<h3>Vínculos pendentes</h3><ul>${result.pending.map(person =>
+      <h2>Prévia da publicação</h2>
+      <p>${counts.new} novas · ${counts.same} preservadas · ${counts.past} datas passadas ignoradas · ${counts.conflict} divergências</p>
+      <div class="table" tabindex="0">
+      <table><thead><tr><th>Atribuição</th><th>Publicado</th><th>Importado</th><th>Ação</th></tr></thead><tbody>
+      ${result.rows.map((row,index)=>`<tr><td>${day(row.date)} · ${escape(row.event)} · ${escape(row.role)}</td>
+        <td>${row.targets ? row.targets.map(target => escape(target.name) +
+          (target.cancelled ? ' (Cancelada)' : target.confirmed ? ' (Confirmado)' : ' (Pendente)')).join('<br>') :
+          row.current ? escape(row.current) + (row.cancelled ? ' (Cancelada)' : '') : '—'}</td><td>${escape(row.name)}</td>
+        <td>${row.kind === 'conflict' ? `<select data-import-index="${index}" aria-label="Ação para ${escape(row.name)}, ${day(row.date)}, ${escape(row.role)}">
+          <option value="keep">Manter publicado</option><option value="add">Adicionar atribuição</option>
+          ${row.targets.map(target => `<option value="${escape(target.id)}">Substituir ${escape(target.name)}${target.cancelled ? ' (Cancelada)' : ''}</option>`).join('')}
+        </select>` : statuses[row.kind]}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${result.pending?.length ? `<h3>Possíveis vínculos pendentes</h3><ul>${result.pending.map(person =>
         `<li><span></span><span><b>${escape(person.name)}</b><span class="meta">${person.suggestions.length ?
           'Possível correspondência: ' + escape(person.suggestions.join(', ')) : 'Sem conta vinculada'}</span></span></li>`).join('')}</ul>
-        <p class="meta">Depois de publicar, resolva os vínculos em Configurações → Pessoas.</p>` : ''}
+        <p class="meta">Após publicar, resolva os vínculos em Configurações → Pessoas.</p>` : ''}
+      <div id="import-confirmation" hidden>
+        <p id="import-impact" role="status"></p>
+        <label><span><input type="checkbox" id="accept-import-changes"> Confirmo as mudanças selecionadas na escala publicada.</span></label>
+      </div>
+      <p class="form-error status error" id="publish-error" role="alert"></p>
       <div><button class="primary" id="publish">Publicar escala</button></div></section>`;
-    $('#publish').onclick = event => run(event.currentTarget, async () => {
-      await api('publish', {id:result.id});
-      await refresh('Escala publicada.');
-    });
+    const selectors = [...$('#preview').querySelectorAll('[data-import-index]')];
+    const confirmation = $('#import-confirmation');
+    const checkbox = $('#accept-import-changes');
+    const publish = $('#publish');
+    const selections = () => Object.fromEntries(selectors.map(select => [select.dataset.importIndex, select.value]));
+    function updatePublication() {
+      const chosen = Object.values(selections()).filter(value => value !== 'keep');
+      const added = chosen.filter(value => value === 'add').length;
+      const replaced = chosen.length - added;
+      confirmation.hidden = !chosen.length;
+      $('#import-impact').textContent = `Nas funções já publicadas: ${added} novas atribuições e ${replaced} substituições.`;
+      publish.disabled = chosen.length ? !checkbox.checked : !counts.new;
+    }
+    selectors.forEach(select => { select.onchange = () => { checkbox.checked = false; updatePublication(); }; });
+    checkbox.onchange = updatePublication;
+    updatePublication();
+    publish.onclick = event => run(event.currentTarget, async () => {
+      const applied = await api('publish', {id:result.id, decisions:selections(), confirmed:checkbox.checked});
+      await refresh(`Escala publicada. ${applied.added} adicionadas e ${applied.replaced} substituídas.`);
+    }, $('#publish-error'));
     $('#preview').scrollIntoView({block:'start'});
   });
 }
