@@ -99,7 +99,12 @@ body{font-size:16px;min-height:100dvh}main{padding-bottom:42px}.brand{padding:14
 .brand-actions,.person-with-avatar,#profile{display:flex;align-items:center;gap:8px}
 .brand-actions{flex-wrap:wrap;justify-content:flex-end}
 #profile[hidden],.version-link[hidden]{display:none}
-.version-link{display:block;padding:0;border:0;border-radius:0;color:var(--a);background:none;font-size:.78rem;text-decoration:underline;text-underline-offset:2px}
+.version-link{display:block;min-height:34px;margin:3px 0;padding:2px 8px;border:1px solid var(--l);border-radius:10px;color:var(--m);background:var(--bg);font-size:12px}
+#theme{display:inline-flex;align-items:center;gap:6px;min-height:44px;border-color:var(--l);font-weight:500}
+.theme-track{display:inline-flex;flex:none;width:36px;padding:2px;border:1px solid var(--m);border-radius:99px}
+.theme-track::before{content:"";width:14px;height:14px;background:var(--m);border-radius:50%}
+#theme[aria-checked="true"] .theme-track{justify-content:flex-end;border-color:var(--a)}
+#theme[aria-checked="true"] .theme-track::before{background:var(--a)}
 .avatar{position:relative;display:inline-grid;place-items:center;flex:none;width:28px;height:28px;border-radius:50%;overflow:hidden;background:var(--sage);color:var(--t);font-size:.7rem;font-weight:700;vertical-align:middle}
 .avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .profile-photo .avatar{width:96px;height:96px;font-size:1.5rem}

@@ -27,8 +27,8 @@ try { themeOverride = localStorage.getItem('scalify-theme'); } catch {}
 function applyTheme() {
   const dark = themeOverride ? themeOverride === 'dark' : preference.matches;
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  $('#theme').setAttribute('aria-pressed', String(dark));
-  $('#theme').textContent = dark ? 'Modo claro' : 'Modo escuro';
+  $('#theme').setAttribute('aria-checked', String(dark));
+  $('#theme-icon').textContent = dark ? '☾' : '☀';
 }
 $('#theme').onclick = () => {
   themeOverride = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
