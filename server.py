@@ -575,7 +575,7 @@ def action(path, data, state, token):
         del sessions[token]
         state['drafts'].pop(token, None)
         return {}, ''
-    if path in ('account', 'toggle', 'preview', 'publish', 'approve', 'reject', 'associate_person', 'change_person_link') and not admin:
+    if path in ('account', 'toggle', 'preview', 'publish', 'approve', 'reject', 'reject_offer', 'associate_person', 'change_person_link') and not admin:
         raise Problem('Esta ação é exclusiva de administradores.', 403)
     if path in ('skills', 'person_details', 'pending_details', 'request_access') and not (admin or supervisor):
         raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
@@ -590,7 +590,7 @@ def action(path, data, state, token):
                      if entry['id'] == data.get('id') and entry['status'] == 'pending'), None)
         if not item:
             raise Problem('Este pedido já foi decidido ou não existe.', 409)
-        if item['requester'] == user['id']:
+        if item['requester'] == user['id'] and (not owner or data.get('decision') != 'approved'):
             raise Problem('Outro Admin ou Owner precisa decidir sobre este pedido.', 403)
         decision = data.get('decision')
         if decision not in ('approved', 'rejected'):
@@ -801,26 +801,42 @@ def action(path, data, state, token):
             raise Problem('Já existe um pedido aberto para esta atribuição.')
         requests.insert(0, dict(id=secrets.token_hex(12), row=dict(row), owner=user['id'],
                                 reason=clean(data.get('reason'))[:280], status='open', offers=[]))
-    elif path in ('offer', 'approve', 'reject'):
+    elif path in ('offer', 'approve', 'reject', 'reject_offer'):
         request = next((r for r in requests if r['id'] == data.get('id') and r['status'] == 'open'), None)
         if not request:
             raise Problem('Este pedido não está mais aberto.', 409)
-        if path != 'reject' and request['row']['date'] < today:
+        if path in ('offer', 'approve') and request['row']['date'] < today:
             raise Problem('A data desta atribuição já passou.', 409)
-        if path in ('approve', 'reject') and (
-                request['owner'] == user['id'] or any(o['id'] == user['id'] for o in request['offers'])):
-            raise Problem('Outro administrador precisa decidir sobre esta troca.', 403)
+        offer = next((o for o in request['offers'] if o['id'] == data.get('offer')), None)
+        offered = any(o['id'] == user['id'] for o in request['offers'])
+        requester_admin = any(u['id'] == request['owner'] and u['active']
+                              and u['role'] in ADMIN_ROLES for u in users)
+        other_admin = request['owner'] != user['id'] and not offered
+        paired_admin = requester_admin and offer is not None and offer['id'] == user['id']
+        if path == 'reject' and not other_admin:
+            raise Problem('Outro administrador precisa decidir sobre este pedido.', 403)
+        if path == 'reject_offer' and not (other_admin or paired_admin):
+            raise Problem('Outro administrador precisa decidir sobre esta oferta.', 403)
+        if path == 'approve' and not (owner or other_admin or paired_admin):
+            raise Problem('Outro administrador precisa aprovar esta troca.', 403)
         required_skill = normalize(request['row']['role'])
         if path == 'offer':
             if required_skill not in {normalize(skill) for skill in user.get('skills', [])}:
                 raise Problem('Sua conta não tem a habilidade exigida para esta função.', 403)
-            if request['owner'] == user['id'] or any(o['id'] == user['id'] for o in request['offers']):
+            if request['offers']:
+                raise Problem('Este pedido já tem uma oferta aguardando aprovação.', 409)
+            if request['owner'] == user['id']:
                 raise Problem('Oferta indisponível para esta conta.', 403)
             request['offers'].append(dict(id=user['id'], name=user['name']))
         elif path == 'reject':
             request['status'] = 'rejected'
+        elif path == 'reject_offer':
+            if not offer:
+                raise Problem('Esta oferta já foi decidida ou não existe.', 409)
+            request['offers'].remove(offer)
+            request.setdefault('rejected_offers', []).append(
+                dict(offer, decided_by=user['id'], decided_at=now))
         else:
-            offer = next((o for o in request['offers'] if o['id'] == data.get('offer')), None)
             row = next((r for r in rows if r['id'] == request['row']['id'] and r['owner'] == request['owner']), None)
             if not row or row.get('cancelled') or not offer or not any(u['id'] == offer['id'] and u['active'] and
                     required_skill in {normalize(skill) for skill in u.get('skills', [])} for u in users):
@@ -832,7 +848,8 @@ def action(path, data, state, token):
                 raise Problem('Este voluntário já está nesta função no mesmo culto.', 409)
             assign(row, offer['id'], offer['name'])
             state['revision'] = state.get('revision', 0) + 1
-            request.update(status='approved', approved=offer['name'], approved_id=offer['id'], approved_by=user['name'], approved_at=now)
+            request.update(status='approved', approved=offer['name'], approved_id=offer['id'], approved_by=user['name'],
+                           approved_by_id=user['id'], approved_at=now)
     else:
         raise Problem('Página indisponível.', 404)
     return {}, None

@@ -1,5 +1,11 @@
 # Histórico do Scalify
 
+## 0.3.1
+
+- O Mural pausa novas ofertas enquanto uma decisão está pendente. Recusar a oferta reabre o pedido.
+- O Admin convidado pode decidir sobre a oferta quando o solicitante também é Admin ou Owner. O Owner pode aprovar uma troca da qual participa.
+- Escalas explica quando a troca da própria atribuição precisa de aprovação e por que nenhuma outra atribuição é compatível.
+
 ## 0.3.0
 
 - Escalas publicadas podem ser confirmadas pelo voluntário. Admins e Supervisores podem gerenciar trocas e atividades diretamente no card.

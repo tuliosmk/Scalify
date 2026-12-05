@@ -326,9 +326,9 @@ function schedule(admin, canManage) {
         ${item.changes.map(change => `<div>${day(change.date)} · ${escape(change.event)} · ${escape(change.role)}:
           ${escape(change.before)} → ${escape(change.after)}</div>`).join('')}
         ${item.reason ? `<p class="meta">${escape(item.reason)}</p>` : ''}
-        ${admin && item.status === 'pending' && item.requester !== state.user.id ? `<div class="actions">
+        ${admin && item.status === 'pending' && (item.requester !== state.user.id || state.user.role === 'owner') ? `<div class="actions">
           <button class="primary" data-review="approved" data-review-id="${escape(item.id)}">Aprovar</button>
-          <button data-review="rejected" data-review-id="${escape(item.id)}">Recusar</button></div>` : ''}
+          ${item.requester !== state.user.id ? `<button data-review="rejected" data-review-id="${escape(item.id)}">Recusar</button>` : ''}</div>` : ''}
         <p class="form-error status error" role="alert"></p></article>`).join('')}</details>`;
     $('#direct-reviews').querySelectorAll('[data-review]').forEach(button => {
       button.onclick = () => run(button, async () => {
@@ -447,12 +447,15 @@ function schedule(admin, canManage) {
       const row = sources.find(item => item.id === sourceField.value);
       const target = candidates.get(targetField.value);
       submit.disabled = !target;
+      const involvesMe = row?.owner === state.user.id || (isSwap ? target?.owner : target?.id) === state.user.id;
+      submit.textContent = involvesMe ? 'Enviar para aprovação' : isSwap ? 'Confirmar troca' : 'Confirmar substituição';
       review.hidden = !target;
       if (!target) return;
       const changes = isSwap ? [[row,target.name],[target,row.name]] : [[row,target.name]];
       review.innerHTML = changes.map(([slot, name]) => `<div><span class="meta">${slotLabel(slot)}</span>
         <p>${escape(slot.name)} → <strong>${escape(name)}</strong></p></div>`).join('') +
-        `<p class="meta">${isSwap ? 'As duas atribuições ficam pendentes de confirmação.' : 'A atribuição fica pendente de confirmação.'}</p>`;
+        `<p class="meta">${isSwap ? 'As duas atribuições ficam pendentes de confirmação.' : 'A atribuição fica pendente de confirmação.'}</p>${involvesMe
+          ? '<p class="meta">Como sua conta participa, a escala só muda após a aprovação.</p>' : ''}`;
     }
 
     function updateCandidates() {
@@ -465,7 +468,7 @@ function schedule(admin, canManage) {
         option(item.id, isSwap ? `${slotLabel(item)} · ${escape(item.name)}` : escape(item.name))).join('');
       targetField.disabled = !available.length;
       empty.hidden = !!available.length;
-      empty.textContent = isSwap ? 'Nenhuma atribuição tem habilidades compatíveis nos dois sentidos.' :
+      empty.textContent = isSwap ? 'Nenhuma atribuição do dia ou futura é compatível. Cada pessoa precisa ter a habilidade da função que vai assumir, inclusive você se estiver na troca.' :
         'Nenhum voluntário ativo tem a habilidade exigida.';
       updatePreview();
     }
@@ -484,7 +487,7 @@ function schedule(admin, canManage) {
       const result = await api('edit_assignment', {id:row.id, version:assignmentVersion(row),
         ...(isSwap ? {swap_id:selected.id, swap_version:assignmentVersion(selected)} : {account_id:selected.id})});
       panel.close();
-      await reloadCalendar(result.pending ? 'Pedido enviado. A escala aguarda aprovação de outro Admin ou Owner.' : isSwap ? 'Troca concluída. As duas atribuições aguardam confirmação.' : 'Voluntário substituído.');
+      await reloadCalendar(result.pending ? 'Pedido enviado. Veja a decisão em Pedidos de alteração na escala.' : isSwap ? 'Troca concluída. As duas atribuições aguardam confirmação.' : 'Voluntário substituído.');
     });
     updateCandidates();
     panel.showModal();
@@ -679,18 +682,23 @@ function wall(admin) {
       const offered = request.offers.some(offer=>offer.id===state.user.id);
       const other = open && request.owner!==state.user.id && !offered;
       const qualified = qualifiedFor(row.role);
-      const canOffer = other && qualified;
+      const waiting = open && request.offers.length > 0;
+      const canOffer = other && qualified && !waiting;
       const canModerate = admin && request.owner !== state.user.id && !offered;
-      return `<article class="card panel stack swap-card"><span class="pill pill--${escape(request.status)}">${expired ? 'Encerrado por data' : status[request.status]}</span>
+      const requester = state.users.find(account => account.id === request.owner && account.active);
+      const canDecideOffer = offer => canModerate ||
+        (admin && administrators.has(requester?.role) && offer.id === state.user.id);
+      return `<article class="card panel stack swap-card"><span class="pill pill--${escape(request.status)}">${expired ? 'Encerrado por data' : waiting ? 'Aguardando aprovação' : status[request.status]}</span>
         <h2>${day(row.date)} · ${escape(row.event)}</h2>
         <div class="person-with-avatar line">${avatar(request.owner,row.name)} ${icons[row.role]||''} ${escape(row.role)} · ${escape(row.name)}</div>
         ${request.reason?`<div class="meta line">${escape(request.reason)}</div>`:''}
         ${request.approved?`<div class="own line">Assumiu: ${avatar(request.approved_id,request.approved)} ${escape(request.approved)} · Aprovação: ${escape(request.approved_by)}</div>`:''}
         ${open?request.offers.map(offer=>`<div class="offer"><span class="line">${escape(offer.name)} · Oferta pendente</span>
-          ${canModerate?`<button class="primary" data-action="approve" data-id="${request.id}" data-offer="${offer.id}">Aprovar</button>`:''}</div>`).join(''):''}
+          ${(admin && state.user.role === 'owner') || canDecideOffer(offer) ? `<button class="primary" data-action="approve" data-id="${request.id}" data-offer="${offer.id}">Aprovar</button>` : ''}
+          ${canDecideOffer(offer) ? `<button data-action="reject_offer" data-id="${request.id}" data-offer="${offer.id}">Recusar oferta</button>` : ''}</div>`).join(''):''}
         <div class="actions">${canOffer?`<button class="primary" data-action="offer" data-id="${request.id}">Oferecer-me</button>`:''}
         ${offered && open ? '<span class="own">Oferta enviada · aguardando aprovação</span>' : ''}
-        ${other&&!qualified?`<span class="meta">Para assumir, você precisa da habilidade ${escape(row.role)}.</span>`:''}
+        ${other&&!qualified&&!waiting?`<span class="meta">Para assumir, você precisa da habilidade ${escape(row.role)}.</span>`:''}
         ${open&&canModerate?`<button data-action="reject" data-id="${request.id}">Recusar pedido</button>`:''}</div></article>`;
     }).join('');
     $('#swap-requests').innerHTML = cards ? `<div class="grid">${cards}</div>` : `<p class="card panel meta">${filtered
@@ -943,7 +951,7 @@ screen.onclick = event => {
   if (!button) return;
   const {action,id,offer} = button.dataset;
   const messages = {offer:'Oferta enviada para aprovação.',approve:'Troca aprovada e escala atualizada.',
-    reject:'Pedido recusado.',toggle:'Acesso atualizado.',bootstrap_owner:'Owner inicializado.'};
+    reject:'Pedido recusado.',reject_offer:'Oferta recusada. O pedido pode receber outra oferta.',toggle:'Acesso atualizado.',bootstrap_owner:'Owner inicializado.'};
   run(button, async () => { await api(action,{id,offer}); await refresh(messages[action]); });
 };
 $('#logout').onclick = event => run(event.currentTarget, async () => {
