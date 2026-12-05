@@ -152,7 +152,7 @@ function schedule(admin, canManage) {
               ${mine ? '<span class="assignment-label">Sua atribuição</span>' : ''}
               <span class="pill ${row.confirmation ? 'pill--approved' : 'pill--open'}">
                 ${row.confirmation ? 'Confirmado' : 'Pendente'}</span>
-              ${mine && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar minha escala</button>` : ''}
+              ${mine && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
               ${canManage && row.date >= state.today ? `<button data-edit-assignment="${escape(row.id)}">Editar atribuição</button>` : ''}
             </span></li>`;
           }).join('')}</ul></article>`;
