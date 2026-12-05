@@ -76,43 +76,130 @@ function profileView() {
   screen.innerHTML = hero('Perfil','Gerencie a foto que aparece nas escalas e no Mural.') + `
     <section class="card panel stack"><div class="profile-photo">${avatar(user.id,user.name)}</div>
     <h2>${escape(user.name)}</h2>
-    ${state.avatars_enabled ? `<form id="avatar-form">
-      <label>Foto de perfil<input name="photo" type="file" accept="image/jpeg,image/png,image/webp" required></label>
-      <div class="actions"><button class="primary">Salvar foto</button>
+    ${state.avatars_enabled ? `<div id="avatar-form">
+      <label>Foto de perfil<input name="photo" type="file" accept="image/jpeg,image/png,image/webp"></label>
+      <div class="actions">
       ${state.avatars?.[user.id] ? '<button type="button" id="remove-avatar">Remover foto</button>' : ''}</div>
-      <p class="form-error status error" role="alert"></p></form>` :
+      <p class="form-error status error" role="alert"></p></div>` :
       '<p class="meta">O armazenamento de fotos ainda não está configurado neste ambiente.</p>'}</section>`;
   if (!state.avatars_enabled) return;
-  const field = $('#avatar-form').elements.photo;
-  let previewUrl;
-  field.onchange = () => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+  const field = $('#avatar-form input');
+  field.onchange = async () => {
     const [file] = field.files;
-    if (!file || file.size > 4_000_000) return;
-    previewUrl = URL.createObjectURL(file);
-    const area = $('.profile-photo .avatar');
-    area.querySelector('img')?.remove();
-    const preview = new Image();
-    preview.alt = '';
-    preview.onload = preview.onerror = () => URL.revokeObjectURL(preview.src);
-    preview.src = previewUrl;
-    area.append(preview);
+    if (!file) return;
+    field.value = '';
+    const error = $('#avatar-form .form-error');
+    error.textContent = '';
+    if (file.size > 4_000_000) {
+      error.textContent = 'Selecione uma imagem de até 4 MB.';
+      return;
+    }
+    if (file.type && !['image/jpeg','image/png','image/webp'].includes(file.type)) {
+      error.textContent = 'Use uma imagem JPG, PNG ou WebP.';
+      return;
+    }
+    field.disabled = true;
+    const url = URL.createObjectURL(file);
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      if (image.naturalWidth * image.naturalHeight > 20_000_000) {
+        throw new Error('Use uma imagem de até 20 megapixels.');
+      }
+      if (field.isConnected) editAvatar(image, field);
+    } catch (failure) {
+      error.textContent = failure instanceof DOMException ? 'Não foi possível abrir a imagem.' : failure.message;
+    } finally {
+      URL.revokeObjectURL(url);
+      field.disabled = false;
+    }
   };
-  bind('avatar-form', async ({photo}) => {
-    if (photo.size > 4_000_000) throw new Error('Selecione uma imagem de até 4 MB.');
-    const encoded = await new Promise((resolve,reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result.split(',')[1]);
-      reader.onerror = () => reject(new Error('Não foi possível abrir a foto.'));
-      reader.readAsDataURL(photo);
-    });
-    await api('set_avatar', {image:encoded});
-    await refresh('Foto atualizada.');
-  });
   if ($('#remove-avatar')) $('#remove-avatar').onclick = event => run(event.currentTarget, async () => {
     await api('set_avatar', {remove:true});
     await refresh('Foto removida.');
   }, $('#avatar-form .form-error'));
+}
+
+function editAvatar(image, opener) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'assignment-dialog avatar-editor';
+  dialog.setAttribute('aria-labelledby', 'avatar-editor-title');
+  dialog.innerHTML = `<h2 id="avatar-editor-title">Ajustar foto de perfil</h2>
+    <p id="avatar-editor-help" class="meta">Arraste a foto ou use as setas do teclado para centralizar.</p>
+    <canvas width="256" height="256" tabindex="0" aria-label="Prévia circular do recorte"
+      aria-describedby="avatar-editor-help"></canvas>
+    <label>Zoom<input type="range" min="1" max="4" step="0.05" value="1"></label>
+    <p class="form-error status error" role="alert"></p>
+    <div class="actions"><button type="button" class="crop-cancel">Cancelar</button>
+      <button type="button" class="primary">Salvar foto</button></div>`;
+  document.body.append(dialog);
+  const canvas = dialog.querySelector('canvas');
+  const context = canvas.getContext('2d', {alpha:false});
+  const zoom = dialog.querySelector('input');
+  const cancel = dialog.querySelector('.crop-cancel');
+  const save = dialog.querySelector('.primary');
+  const size = canvas.width;
+  const baseScale = size / Math.min(image.naturalWidth, image.naturalHeight);
+  let x = 0, y = 0;
+  let drag;
+
+  function draw() {
+    const scale = baseScale * Number(zoom.value);
+    const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
+    const maxX = Math.max(0, (width - size) / 2), maxY = Math.max(0, (height - size) / 2);
+    x = Math.max(-maxX, Math.min(x, maxX));
+    y = Math.max(-maxY, Math.min(y, maxY));
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, size, size);
+    context.drawImage(image, (size - width) / 2 + x, (size - height) / 2 + y, width, height);
+  }
+
+  zoom.oninput = draw;
+  canvas.onpointerdown = event => {
+    if (drag || event.button !== 0) return;
+    drag = {id:event.pointerId, x:event.clientX, y:event.clientY};
+    canvas.setPointerCapture(event.pointerId);
+  };
+  canvas.onpointermove = event => {
+    if (drag?.id !== event.pointerId) return;
+    const pixels = size / canvas.getBoundingClientRect().width;
+    x += (event.clientX - drag.x) * pixels;
+    y += (event.clientY - drag.y) * pixels;
+    drag = {id:event.pointerId, x:event.clientX, y:event.clientY};
+    draw();
+  };
+  canvas.onlostpointercapture = () => { drag = undefined; };
+  canvas.onkeydown = event => {
+    const directions = {ArrowLeft:[-8,0],ArrowRight:[8,0],ArrowUp:[0,-8],ArrowDown:[0,8]};
+    const direction = directions[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    x += direction[0];
+    y += direction[1];
+    draw();
+  };
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = event => { if (save.disabled) event.preventDefault(); };
+  dialog.onclose = () => { dialog.remove(); if (opener.isConnected) opener.focus(); };
+  save.onclick = () => run(save, async () => {
+    cancel.disabled = true;
+    canvas.inert = true;
+    zoom.disabled = true;
+    try {
+      const encoded = canvas.toDataURL('image/jpeg', 0.92).split(',')[1];
+      await api('set_avatar', {image:encoded});
+      dialog.close();
+      await refresh('Foto atualizada.');
+      $('#avatar-form input')?.focus();
+    } finally {
+      cancel.disabled = false;
+      canvas.inert = false;
+      zoom.disabled = false;
+    }
+  }, dialog.querySelector('.form-error'));
+  draw();
+  dialog.showModal();
 }
 
 async function api(path, data) {

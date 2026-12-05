@@ -8,6 +8,9 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
+MAX_AVATAR_BYTES = 512_000
+
+
 class AvatarStorageError(RuntimeError):
     pass
 
@@ -33,7 +36,7 @@ def storage_request(method, path, data=None):
     request = Request(url + '/storage/v1/object/' + path, data=data, headers=headers, method=method)
     try:
         with urlopen(request, timeout=6) as response:
-            return response.read(512_000)
+            return response.read(MAX_AVATAR_BYTES)
     except (URLError, TimeoutError):
         raise AvatarStorageError('Não foi possível acessar o armazenamento de fotos.') from None
 
@@ -55,8 +58,11 @@ def prepare_image(encoded):
             if source.width * source.height > 20_000_000:
                 raise ValueError
             image = ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'), (256, 256))
-        output = io.BytesIO()
-        image.save(output, format='JPEG', quality=85)
-        return output.getvalue()
+        for quality in (85, 75, 65, 50):
+            output = io.BytesIO()
+            image.save(output, format='JPEG', quality=quality, optimize=True)
+            if output.tell() <= MAX_AVATAR_BYTES:
+                return output.getvalue()
     except (ValueError, OSError, UnidentifiedImageError, Image.DecompressionBombError):
         raise ValueError('Use uma imagem JPG, PNG ou WebP válida, de até 20 megapixels.') from None
+    raise ValueError('Não foi possível reduzir a foto para 512 KB.')

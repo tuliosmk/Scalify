@@ -111,3 +111,7 @@ body{font-size:16px;min-height:100dvh}main{padding-bottom:42px}.brand{padding:14
 .release-dialog li{display:list-item;list-style:disc;margin-left:12px}
 .direct-review{margin-top:10px;border-top:1px solid var(--l);padding-top:8px}
 @media(max-width:600px){.brand-actions{gap:5px}.brand-actions button{padding:6px 8px;font-size:.81rem;min-height:36px}}
+
+.avatar-editor canvas{display:block;width:min(256px,100%);height:auto;aspect-ratio:1;border-radius:50%;margin:12px auto;touch-action:none;cursor:grab;background:var(--sage)}
+.avatar-editor canvas:active{cursor:grabbing}
+.avatar-editor input[type="range"]{width:100%;padding:0;accent-color:var(--a)}
