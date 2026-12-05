@@ -371,21 +371,36 @@ function importView() {
       all[row.kind]++;
       return all;
     }, {new:0, same:0, past:0, conflict:0});
-    const statuses = {new:'Adicionar', same:'Preservar', past:'Ignorada · data passada'};
+    const sections = [
+      ['conflict', 'Divergências'], ['new', 'Novas atribuições'],
+      ['same', 'Publicadas e preservadas'], ['past', 'Datas passadas ignoradas'],
+      ['missing', 'Ausentes do arquivo · mantidas na escala']
+    ];
+    const entries = result.rows.map((row,index) => ({...row,index})).concat(
+      (result.missing || []).map(row => ({...row, kind:'missing', current:row.name})));
+    const sectionHtml = sections.map(([kind,title]) => {
+      const rows = entries.filter(row => row.kind === kind).sort((a,b) => a.date.localeCompare(b.date));
+      if (!rows.length) return '';
+      const table = `<div class="table" tabindex="0"><table><thead><tr><th>Atribuição</th>
+        <th>Publicado</th><th>Importado</th>${kind === 'conflict' ? '<th>Ação</th>' : ''}
+        </tr></thead><tbody>
+        ${rows.map(row => `<tr><td><strong>${day(row.date)}</strong><br>${escape(row.event)} · ${escape(row.role)}</td>
+          <td>${row.targets ? row.targets.map(target => escape(target.name) +
+            (target.cancelled ? ' (Cancelada)' : target.confirmed ? ' (Confirmado)' : ' (Pendente)')).join('<br>') :
+            row.current ? escape(row.current) + (row.cancelled ? ' (Cancelada)' : '') : '—'}</td>
+          <td>${kind === 'missing' ? '—' : escape(row.name)}</td>
+          ${kind === 'conflict' ? `<td><select data-import-index="${row.index}" aria-label="Ação para ${escape(row.name)}, ${day(row.date)}, ${escape(row.role)}">
+            <option value="keep">Manter publicado</option><option value="add">Adicionar atribuição</option>
+            ${row.targets.map(target => `<option value="${escape(target.id)}">Substituir ${escape(target.name)}${target.cancelled ? ' (Cancelada)' : ''}</option>`).join('')}
+          </select></td>` : ''}</tr>`).join('')}
+        </tbody></table></div>`;
+      return `<details ${kind === 'conflict' || kind === 'new' ? 'open' : ''}>
+        <summary><strong>${title} (${rows.length})</strong></summary>${table}</details>`;
+    }).join('');
     $('#preview').innerHTML = `<section class="card panel stack">
       <h2>Prévia da publicação</h2>
-      <p>${counts.new} novas · ${counts.same} preservadas · ${counts.past} datas passadas ignoradas · ${counts.conflict} divergências</p>
-      <div class="table" tabindex="0">
-      <table><thead><tr><th>Atribuição</th><th>Publicado</th><th>Importado</th><th>Ação</th></tr></thead><tbody>
-      ${result.rows.map((row,index)=>`<tr><td>${day(row.date)} · ${escape(row.event)} · ${escape(row.role)}</td>
-        <td>${row.targets ? row.targets.map(target => escape(target.name) +
-          (target.cancelled ? ' (Cancelada)' : target.confirmed ? ' (Confirmado)' : ' (Pendente)')).join('<br>') :
-          row.current ? escape(row.current) + (row.cancelled ? ' (Cancelada)' : '') : '—'}</td><td>${escape(row.name)}</td>
-        <td>${row.kind === 'conflict' ? `<select data-import-index="${index}" aria-label="Ação para ${escape(row.name)}, ${day(row.date)}, ${escape(row.role)}">
-          <option value="keep">Manter publicado</option><option value="add">Adicionar atribuição</option>
-          ${row.targets.map(target => `<option value="${escape(target.id)}">Substituir ${escape(target.name)}${target.cancelled ? ' (Cancelada)' : ''}</option>`).join('')}
-        </select>` : statuses[row.kind]}</td></tr>`).join('')}
-      </tbody></table></div>
+      <p>${counts.new} novas · ${counts.conflict} divergências · ${counts.same} preservadas · ${counts.past} datas passadas ignoradas · ${result.missing?.length || 0} ausentes mantidas</p>
+      ${sectionHtml}
       ${result.pending?.length ? `<h3>Possíveis vínculos pendentes</h3><ul>${result.pending.map(person =>
         `<li><span></span><span><b>${escape(person.name)}</b><span class="meta">${person.suggestions.length ?
           'Possível correspondência: ' + escape(person.suggestions.join(', ')) : 'Sem conta vinculada'}</span></span></li>`).join('')}</ul>

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+from urllib.parse import urlsplit
 import sqlite3
 import unicodedata
 from contextlib import closing
@@ -255,7 +256,7 @@ def import_plan(incoming, rows, requests, today):
         current = published.get(key) or originals.get(key) or next(
             (candidate for candidate in candidates if row['owner'] and candidate['owner'] == row['owner']), None)
         if current:
-            plan.append(dict(row, kind='same', current=current['name'], cancelled=bool(current.get('cancelled'))))
+            plan.append(dict(row, kind='same', current_id=current['id'], current=current['name'], cancelled=bool(current.get('cancelled'))))
         elif candidates:
             plan.append(dict(row, kind='conflict', targets=[
                 {k: candidate[k] for k in ('id', 'name')}
@@ -655,7 +656,13 @@ def action(path, data, state, token):
         draft_id = secrets.token_hex(12)
         plan = import_plan(draft, rows, requests, today)
         state['drafts'][token] = dict(id=draft_id, rows=draft, plan=plan, today=today, revision=state.get('revision', 0))
-        return dict(rows=plan, id=draft_id, pending=import_review(
+        covered_months = {row['date'][:7] for row in draft}
+        shown_ids = {row['current_id'] for row in plan if row['kind'] == 'same'}
+        shown_ids.update(target['id'] for row in plan for target in row.get('targets', []))
+        missing = [{key: row[key] for key in ('date', 'event', 'role', 'name')}
+                   for row in rows if row['date'] >= today and row['date'][:7] in covered_months
+                   and row['id'] not in shown_ids]
+        return dict(rows=plan, missing=missing, id=draft_id, pending=import_review(
             [row for row in plan if row['kind'] in ('new', 'conflict')], people, users)), None
     elif path == 'publish':
         draft = state['drafts'].get(token)
@@ -763,9 +770,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ('/health/live', '/health/ready'):
             return self.health(check_database=self.path == '/health/ready')
-        if self.path in ASSETS:
-            filename, mime = ASSETS[self.path]
-            self.reply(200, (ROOT / filename).read_bytes(), mime)
+        path = urlsplit(self.path).path
+        if path in ASSETS:
+            filename, mime = ASSETS[path]
+            body = (ROOT / filename).read_bytes()
+            if path == '/':
+                revision = os.getenv('SOURCE_COMMIT', '')
+                if re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', revision):
+                    body = body.replace(b'src="app.js"', f'src="app.js?v={revision}"'.encode())
+            self.reply(200, body, mime)
         elif self.path == '/api/state':
             self.api('state', {})
         else:
