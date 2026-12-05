@@ -15,6 +15,7 @@ from difflib import get_close_matches
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent
 COOKIE = 'vj_session'
@@ -224,6 +225,66 @@ def import_people(state, rows):
     return people
 
 
+def assignment_key(row):
+    return [row[key] for key in ('date', 'event', 'role', 'name')]
+
+
+def assignment_version(row):
+    return row.get('assignment_version', row['id'])
+
+
+def assign(row, account_id, name):
+    if (row['owner'], row['name']) != (account_id, name):
+        row.update(owner=account_id, name=name, assignment_version=secrets.token_hex(12))
+        row.pop('confirmation', None)
+
+
+def edit_assignments(state, user, data):
+    rows = {row['id']: row for row in state['rows']}
+    row = rows.get(data.get('id'))
+    if not row or assignment_version(row) != data.get('version'):
+        raise Problem('A atribuição mudou. Atualize a página e tente novamente.', 409)
+    other_id = data.get('swap_id')
+    if other_id:
+        other = rows.get(other_id)
+        if (not other or other is row or other['date'] != row['date']
+                or other['event'] != row['event'] or assignment_version(other) != data.get('swap_version')):
+            raise Problem('A outra atribuição mudou ou pertence a outro turno.', 409)
+        changes = [(row, other['owner'], other['name']), (other, row['owner'], row['name'])]
+    else:
+        target = next((u for u in state['users'] if u['active'] and u['id'] == data.get('account_id')), None)
+        if not target:
+            raise Problem('Selecione uma conta ativa.')
+        changes = [(row, target['id'], target['name'])]
+    active_accounts = {u['id'] for u in state['users'] if u['active']}
+    if any(account_id not in active_accounts for _, account_id, _ in changes):
+        raise Problem('A troca requer contas ativas.')
+    changed_ids = {r['id'] for r, _, _ in changes}
+    occupied = {(r['date'], normalize(r['event']), normalize(r['role']), r['owner'])
+                for r in rows.values() if r['id'] not in changed_ids}
+    for r, account_id, _ in changes:
+        slot = (r['date'], normalize(r['event']), normalize(r['role']), account_id)
+        if slot in occupied:
+            raise Problem('Este voluntário já está nesta função no mesmo culto.', 409)
+        occupied.add(slot)
+    edited = []
+    for r, account_id, name in changes:
+        if (r['owner'], r['name']) == (account_id, name):
+            continue
+        r.setdefault('manual_source', assignment_key(r))
+        edited.append(dict(id=r['id'], date=r['date'], event=r['event'], role=r['role'],
+                           previous=r['owner'], previous_name=r['name'], account_id=account_id, name=name))
+        assign(r, account_id, name)
+    if edited:
+        state.setdefault('assignment_edits', []).append(dict(
+            actor=user['id'], at=datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat(), changes=edited))
+        state['revision'] = state.get('revision', 0) + 1
+        edited_ids = {item['id'] for item in edited}
+        for request in state['requests']:
+            if request['status'] == 'open' and request['row']['id'] in edited_ids:
+                request['status'] = 'outdated'
+
+
 def resolve_person(person, target, rows):
     person['account_id'] = target['id']
     person['requested'] = False
@@ -232,7 +293,7 @@ def resolve_person(person, target, rows):
         target['email'] = person['email']
     for row in rows:
         if not row['owner'] and import_person_id(row['name']) == person['id']:
-            row['owner'] = target['id']
+            assign(row, target['id'], row['name'])
 
 
 def import_review(rows, people, users):
@@ -284,8 +345,11 @@ def action(path, data, state, token):
         and not any(u['role'] == 'owner' for u in users)
         and sum(u['role'] == 'admin' and u['active'] for u in users) == 1)
     people = import_people(state, rows) if admin or supervisor else {}
+    today = datetime.now(ZoneInfo('America/Sao_Paulo')).date().isoformat()
     if path == 'state':
-        return dict(user=public(user), rows=rows, requests=requests,
+        return dict(user=public(user), rows=rows, requests=requests, today=today,
+                    assignment_accounts=[{'id': u['id'], 'name': u['name']} for u in users if u['active']]
+                    if admin or supervisor else [],
                     users=[public(u) | {'email': u.get('email', '')} for u in users if admin or (supervisor and (u['id'] == user['id'] or u['role'] == 'volunteer'))] if admin or supervisor else [],
                     can_bootstrap_owner=can_bootstrap_owner,
                     pending_people=[person for person in people.values() if not person['account_id']],
@@ -299,7 +363,19 @@ def action(path, data, state, token):
         raise Problem('Esta ação é exclusiva de administradores.', 403)
     if path in ('skills', 'person_details', 'pending_details', 'request_access') and not (admin or supervisor):
         raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
-    if path == 'change_person_link':
+    if path == 'edit_assignment':
+        if not (admin or supervisor):
+            raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
+        edit_assignments(state, user, data)
+    elif path == 'confirm_assignment':
+        row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
+        if not row:
+            raise Problem('Você só pode confirmar suas próprias atribuições.', 403)
+        if assignment_version(row) != data.get('version'):
+            raise Problem('A atribuição mudou. Atualize a página e confira a escala.', 409)
+        row.setdefault('confirmation', dict(
+            account_id=user['id'], at=datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat()))
+    elif path == 'change_person_link':
         person = people.get(data.get('person_id'))
         previous = data.get('previous_id')
         if not person or not previous or person['account_id'] != previous:
@@ -310,7 +386,7 @@ def action(path, data, state, token):
             raise Problem('Selecione outra conta ativa.')
         approved_rows = {request['row']['id'] for request in requests if request['status'] == 'approved'}
         affected = [row for row in rows if row['owner'] == previous
-                    and row['id'] not in approved_rows and import_person_id(row['name']) == person['id']]
+                    and 'manual_source' not in row and row['id'] not in approved_rows and import_person_id(row['name']) == person['id']]
         if target:
             assignments = {(row['date'], normalize(row['event']), normalize(row['role']))
                            for row in rows if row['owner'] == new_id}
@@ -320,7 +396,7 @@ def action(path, data, state, token):
                     raise Problem('A conta selecionada já tem a mesma função no turno. Revise a escala antes de trocar o vínculo.', 409)
                 assignments.add(key)
         for row in affected:
-            row['owner'] = new_id or None
+            assign(row, new_id or None, row['name'])
         affected_ids = {row['id'] for row in affected}
         for request in requests:
             if request['status'] == 'open' and request['row']['id'] in affected_ids:
@@ -329,7 +405,7 @@ def action(path, data, state, token):
         state['import_people'] = people
         state['revision'] = state.get('revision', 0) + 1
         return {'updated': len(affected)}, None
-    if path in ('associate_person', 'pending_details', 'request_access'):
+    elif path in ('associate_person', 'pending_details', 'request_access'):
         person = people.get(data.get('person_id'))
         if not person or person['account_id']:
             raise Problem('Esta pendência já foi resolvida ou não existe.', 409)
@@ -456,6 +532,7 @@ def action(path, data, state, token):
                 row['owner'] = previous['owner']
             else:
                 row['owner'] = person['account_id'] if person else assigned_account(users, row['name'])
+        source_keys = [assignment_key(row) for row in incoming]
         # Replay approved transfers in approval order on the newly imported assignments.
         for request in sorted((r for r in reversed(requests) if r['status'] == 'approved'),
                               key=lambda r: r.get('approved_at', 0)):
@@ -465,23 +542,40 @@ def action(path, data, state, token):
             if match:
                 assignee = request.get('approved_id') or assigned_account(users, request['approved'])
                 match.update(id=original['id'], name=request['approved'], owner=assignee)
-        # Preserve current assignment IDs after replay so open requests remain attached.
+        # Preserve edits to the originally imported assignment, even if the input still names the old volunteer.
+        by_source = {tuple(r['manual_source']): r for r in rows if 'manual_source' in r}
+        for row, source in zip(incoming, source_keys):
+            edited = by_source.get(tuple(source)) or existing.get(tuple(assignment_key(row)))
+            if edited and 'manual_source' in edited:
+                row.update(id=edited['id'], name=edited['name'], owner=edited['owner'],
+                           manual_source=edited['manual_source'])
+        by_id = {r['id']: r for r in rows}
+        # Preserve identity and confirmation only for the same assignment.
         for row in incoming:
-            previous = existing.get(tuple(row[k] for k in ('date', 'event', 'role', 'name')))
-            if previous:
+            previous = by_id.get(row['id']) or existing.get(tuple(assignment_key(row)))
+            if previous and assignment_key(row) == assignment_key(previous) and row['owner'] == previous['owner']:
                 row['id'] = previous['id']
+                for key in ('assignment_version', 'confirmation', 'manual_source'):
+                    if key in previous:
+                        row[key] = previous[key]
+            elif previous:
+                row['assignment_version'] = secrets.token_hex(12)
+        if len({r['id'] for r in incoming}) != len(incoming):
+            raise Problem('A importação contém versões duplicadas de uma atribuição editada. Revise as linhas antes de publicar.', 409)
         state['rows'] = [r for r in rows if r['date'][:7] not in months] + incoming
         state['import_people'] = import_people({'import_people': people}, state['rows'])
         state['revision'] = state.get('revision', 0) + 1
-        valid_ids = {r['id'] for r in state['rows']}
+        valid_ids = {r['id']: r['owner'] for r in state['rows']}
         for request in requests:
-            if request['status'] == 'open' and request['row']['id'] not in valid_ids:
+            if request['status'] == 'open' and valid_ids.get(request['row']['id']) != request['owner']:
                 request['status'] = 'outdated'
         del state['drafts'][token]
     elif path == 'request':
         row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
         if not row:
             raise Problem('Selecione uma atribuição própria para pedir troca.', 403)
+        if row['date'] < today:
+            raise Problem('A data desta atribuição já passou.', 409)
         if any(r['row']['id'] == row['id'] and r['status'] == 'open' for r in requests):
             raise Problem('Já existe um pedido aberto para esta atribuição.')
         requests.insert(0, dict(id=secrets.token_hex(12), row=dict(row), owner=user['id'],
@@ -490,6 +584,8 @@ def action(path, data, state, token):
         request = next((r for r in requests if r['id'] == data.get('id') and r['status'] == 'open'), None)
         if not request:
             raise Problem('Este pedido não está mais aberto.', 409)
+        if path != 'reject' and request['row']['date'] < today:
+            raise Problem('A data desta atribuição já passou.', 409)
         if path in ('approve', 'reject') and (
                 request['owner'] == user['id'] or any(o['id'] == user['id'] for o in request['offers'])):
             raise Problem('Outro administrador precisa decidir sobre esta troca.', 403)
@@ -513,7 +609,7 @@ def action(path, data, state, token):
                    normalize(r['role']) == normalize(row['role']) and r['owner'] == offer['id']
                    for r in rows):
                 raise Problem('Este voluntário já está nesta função no mesmo culto.', 409)
-            row.update(owner=offer['id'], name=offer['name'])
+            assign(row, offer['id'], offer['name'])
             state['revision'] = state.get('revision', 0) + 1
             request.update(status='approved', approved=offer['name'], approved_id=offer['id'], approved_by=user['name'], approved_at=now)
     else:
@@ -658,4 +754,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 

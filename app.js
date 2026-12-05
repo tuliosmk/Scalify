@@ -98,7 +98,7 @@ function render() {
   if (!canManage && active === 'settings') active = 'schedule';
   nav.innerHTML = Object.entries(tabs).filter(([key]) => canManage || key !== 'settings')
     .map(([key,label]) => `<button data-tab="${key}" ${active===key?'aria-current="page"':''}>${label}</button>`).join('');
-  if (active === 'schedule') schedule(admin);
+  if (active === 'schedule') schedule(admin, canManage);
   if (active === 'wall') wall(admin);
   if (active === 'settings') settings(admin);
 }
@@ -112,7 +112,9 @@ function bind(id, fn) {
   };
 }
 
-function schedule(admin) {
+const assignmentVersion = row => row.assignment_version || row.id;
+
+function schedule(admin, canManage) {
   const rows = [...state.rows].sort((a,b) => a.date.localeCompare(b.date));
   const months = [...new Set(rows.map(row => row.date.slice(0,7)))];
   const events = [...new Set(rows.map(row => row.event))];
@@ -148,11 +150,74 @@ function schedule(admin) {
             return `<li${mine ? ' class="own-assignment"' : ''}><span class="ico" aria-hidden="true">${icons[row.role] || '•'}</span><span>
               <strong>${escape(row.role)}</strong><b class="line">${escape(row.name)}</b>
               ${mine ? '<span class="assignment-label">Sua atribuição</span>' : ''}
+              <span class="pill ${row.confirmation ? 'pill--approved' : 'pill--open'}">
+                ${row.confirmation ? 'Confirmado' : 'Pendente'}</span>
+              ${mine && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar minha escala</button>` : ''}
+              ${canManage ? `<button data-edit-assignment="${escape(row.id)}">Editar atribuição</button>` : ''}
             </span></li>`;
           }).join('')}</ul></article>`;
       });
       return cards.length ? `<h2 class="month">${month(m)}</h2><div class="grid">${cards.join('')}</div>` : '';
     }).join('') || '<p class="card panel meta">Nenhuma escala encontrada.</p>';
+    $('#calendar').querySelectorAll('[data-confirm-assignment]').forEach(button => {
+      button.onclick = () => {
+        const row = rows.find(item => item.id === button.dataset.confirmAssignment);
+        run(button, async () => {
+          await api('confirm_assignment', {id:row.id, version:assignmentVersion(row)});
+          await reloadCalendar('Escala confirmada.');
+        });
+      };
+    });
+    $('#calendar').querySelectorAll('[data-edit-assignment]').forEach(button => {
+      button.onclick = () => openAssignmentEditor(rows.find(row => row.id === button.dataset.editAssignment));
+    });
+  }
+
+  async function reloadCalendar(message) {
+    const filters = {search:$('#search').value, month:$('#month').value, event:$('#event').value,
+      mine:$('#mine').checked};
+    await refresh(message);
+    for (const key of ['search', 'month', 'event']) $('#' + key).value = filters[key];
+    $('#mine').checked = filters.mine;
+    $('#search').dispatchEvent(new Event('input'));
+  }
+
+  function openAssignmentEditor(row) {
+    $('#assignment-editor')?.remove();
+    const panel = document.createElement('section');
+    panel.id = 'assignment-editor';
+    panel.className = 'card panel stack';
+    const alternatives = rows.filter(item => item.id !== row.id && item.owner && item.date === row.date &&
+      item.event === row.event && item.owner !== row.owner);
+    panel.innerHTML = `<h2 tabindex="-1">Editar atribuição</h2>
+      <p>${day(row.date)} · ${escape(row.event)} · ${escape(row.role)} · ${escape(row.name)}</p>
+      <form id="assignment-edit-form">
+        <label>Pessoa que vai assumir<select name="target" required>
+          <option value="">Selecione</option>
+          ${state.assignment_accounts.filter(account => account.id !== row.owner).map(account =>
+            `<option value="account:${escape(account.id)}">Substituir por ${escape(account.name)}</option>`).join('')}
+          ${row.owner ? alternatives.map(item =>
+            `<option value="assignment:${escape(item.id)}">Trocar com ${escape(item.name)} · ${escape(item.role)}</option>`).join('') : ''}
+        </select></label>
+        <p class="meta">As atribuições alteradas ficam pendentes de confirmação.</p>
+        <div class="actions"><button class="primary">Salvar alteração</button>
+          <button type="button" id="cancel-assignment-edit">Cancelar</button></div>
+        <p class="form-error status error" role="alert"></p>
+      </form>`;
+    $('#calendar').before(panel);
+    panel.querySelector('h2').focus();
+    $('#cancel-assignment-edit').onclick = () => {
+      panel.remove();
+      [...$('#calendar').querySelectorAll('[data-edit-assignment]')]
+        .find(button => button.dataset.editAssignment === row.id)?.focus();
+    };
+    bind('assignment-edit-form', async ({target}) => {
+      const [kind, id] = target.split(':');
+      const swap = kind === 'assignment' && alternatives.find(item => item.id === id);
+      await api('edit_assignment', {id:row.id, version:assignmentVersion(row),
+        ...(swap ? {swap_id:swap.id, swap_version:assignmentVersion(swap)} : {account_id:id})});
+      await reloadCalendar('Escala atualizada.');
+    });
   }
   for (const field of document.querySelectorAll('.tools input,.tools select')) field.oninput = filter;
   if (admin) $('#open-import').onclick = importView;
@@ -217,7 +282,7 @@ function importView() {
 }
 
 function wall(admin) {
-  const own = state.rows.filter(row=>row.owner===state.user.id &&
+  const own = state.rows.filter(row=>row.owner===state.user.id && row.date>=state.today &&
     !state.requests.some(request=>request.status==='open' && request.row.id===row.id));
   const skills = new Set((state.user.skills || []).map(normalize));
   const qualifiedFor = role => skills.has(normalize(role));
@@ -243,13 +308,14 @@ function wall(admin) {
       : state.requests;
     const cards = requests.map(request => {
       const row = request.row;
-      const open = request.status === 'open';
+      const expired = request.status === 'open' && row.date < state.today;
+      const open = request.status === 'open' && !expired;
       const offered = request.offers.some(offer=>offer.id===state.user.id);
       const other = open && request.owner!==state.user.id && !offered;
       const qualified = qualifiedFor(row.role);
       const canOffer = other && qualified;
       const canModerate = admin && request.owner !== state.user.id && !offered;
-      return `<article class="card panel stack swap-card"><span class="pill pill--${escape(request.status)}">${status[request.status]}</span>
+      return `<article class="card panel stack swap-card"><span class="pill pill--${escape(request.status)}">${expired ? 'Encerrado por data' : status[request.status]}</span>
         <h2>${day(row.date)} · ${escape(row.event)}</h2>
         <div class="line">${icons[row.role]||''} ${escape(row.role)} · ${escape(row.name)}</div>
         ${request.reason?`<div class="meta line">${escape(request.reason)}</div>`:''}
@@ -498,4 +564,5 @@ $('#logout').onclick = event => run(event.currentTarget, async () => {
   await refresh();
 });
 refresh().catch(error => notice(error.message, true));
+
 
