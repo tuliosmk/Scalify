@@ -1,5 +1,6 @@
 """Persistência PostgreSQL para a instalação Python da Escala da Mídia."""
 import json
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -23,6 +24,7 @@ def store_assignment_metadata(state, rows):
 class CloudStore:
     def __init__(self, dsn):
         self.dsn = dsn
+        self.relational_reads = os.environ.get('SCALIFY_RELATIONAL_READS') == '1'
 
     def connect(self):
         return psycopg.connect(self.dsn, sslmode='verify-full', connect_timeout=8)
@@ -36,6 +38,14 @@ class CloudStore:
             if initialized is None:
                 return False
             db.execute("select 1 from verbo_janga.escalas limit 0")
+            if self.relational_reads:
+                return db.execute(
+                    "select exists (select 1 from pg_catalog.pg_trigger "
+                    "where tgrelid = 'verbo_janga.estado'::regclass "
+                    "and tgname = 'scalify_rel_espelhar' and tgenabled in ('O', 'A')) "
+                    "and exists (select 1 from scalify_rel.estado_recomposto n "
+                    "join verbo_janga.estado e using (id) where n.id = 1 and n.dados = e.dados)"
+                ).fetchone()[0]
             return True
 
     def start(self, sqlite_path, new_state, require_initialized=False):
@@ -45,7 +55,7 @@ class CloudStore:
                 if sqlite_path is not None:
                     raise ValueError("O banco em nuvem já está inicializado. O SQLite não foi importado.")
                 return
-            if require_initialized:
+            if require_initialized or self.relational_reads:
                 raise ValueError("O banco do Scalify ainda não está inicializado. Confira a conexão com o Supabase migrado.")
             if sqlite_path is None:
                 state = new_state(False)
@@ -69,9 +79,17 @@ class CloudStore:
         with self.connect() as db:
             suffix = "for update" if writable else "for share"
             state = db.execute(f"select dados from verbo_janga.estado where id = 1 {suffix}").fetchone()[0]
+            if self.relational_reads:
+                relational = db.execute(
+                    "select dados from scalify_rel.estado_recomposto where id = 1"
+                ).fetchone()
+                if relational is None or relational[0] != state:
+                    raise psycopg.OperationalError("A réplica relacional está fora de sincronia.")
+                state = relational[0]
+            schedule_table = 'scalify_rel.atribuicoes' if self.relational_reads else 'verbo_janga.escalas'
             records = db.execute(
                 "select id, data::text, culto, funcao, voluntario, voluntario_id "
-                "from verbo_janga.escalas order by ordem, id"
+                f"from {schedule_table} order by ordem, id"
             ).fetchall()
             keys = ('id', 'date', 'event', 'role', 'name', 'owner')
             rows = [dict(zip(keys, record)) for record in records]
