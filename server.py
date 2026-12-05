@@ -289,15 +289,46 @@ def action(path, data, state, token):
                     users=[public(u) | {'email': u.get('email', '')} for u in users if admin or (supervisor and (u['id'] == user['id'] or u['role'] == 'volunteer'))] if admin or supervisor else [],
                     can_bootstrap_owner=can_bootstrap_owner,
                     pending_people=[person for person in people.values() if not person['account_id']],
+                    linked_people=[person for person in people.values() if person['account_id']] if admin else [],
                     skills=list(dict.fromkeys([*ROLES, *(r['role'] for r in rows), *(skill for u in users for skill in u.get('skills', []))]))), None
     if path == 'logout':
         del sessions[token]
         state['drafts'].pop(token, None)
         return {}, ''
-    if path in ('account', 'toggle', 'preview', 'publish', 'approve', 'reject', 'associate_person') and not admin:
+    if path in ('account', 'toggle', 'preview', 'publish', 'approve', 'reject', 'associate_person', 'change_person_link') and not admin:
         raise Problem('Esta ação é exclusiva de administradores.', 403)
     if path in ('skills', 'person_details', 'pending_details', 'request_access') and not (admin or supervisor):
         raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
+    if path == 'change_person_link':
+        person = people.get(data.get('person_id'))
+        previous = data.get('previous_id')
+        if not person or not previous or person['account_id'] != previous:
+            raise Problem('O vínculo mudou. Atualize a página e tente novamente.', 409)
+        new_id = data.get('id')
+        target = next((u for u in users if u['id'] == new_id and u['active']), None)
+        if new_id and (not target or new_id == previous):
+            raise Problem('Selecione outra conta ativa.')
+        approved_rows = {request['row']['id'] for request in requests if request['status'] == 'approved'}
+        affected = [row for row in rows if row['owner'] == previous
+                    and row['id'] not in approved_rows and import_person_id(row['name']) == person['id']]
+        if target:
+            assignments = {(row['date'], normalize(row['event']), normalize(row['role']))
+                           for row in rows if row['owner'] == new_id}
+            for row in affected:
+                key = (row['date'], normalize(row['event']), normalize(row['role']))
+                if key in assignments:
+                    raise Problem('A conta selecionada já tem a mesma função no turno. Revise a escala antes de trocar o vínculo.', 409)
+                assignments.add(key)
+        for row in affected:
+            row['owner'] = new_id or None
+        affected_ids = {row['id'] for row in affected}
+        for request in requests:
+            if request['status'] == 'open' and request['row']['id'] in affected_ids:
+                request['status'] = 'outdated'
+        person['account_id'] = new_id or None
+        state['import_people'] = people
+        state['revision'] = state.get('revision', 0) + 1
+        return {'updated': len(affected)}, None
     if path in ('associate_person', 'pending_details', 'request_access'):
         person = people.get(data.get('person_id'))
         if not person or person['account_id']:

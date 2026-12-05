@@ -301,7 +301,8 @@ function settings(admin) {
       ${admin ? '<div><button id="add-account">Criar conta avulsa</button></div>' : ''}
       <div id="people-list"></div>
     </section>
-    <section class="card panel stack" id="person-card" hidden></section>`;
+    <section class="card panel stack" id="person-card" hidden></section>
+    ${admin ? '<section class="card panel stack"><h2>Vínculos de importação</h2><div id="import-links"></div></section>' : ''}`;
 
   function listPeople() {
     const search = normalize($('#person-search').value.trim());
@@ -429,6 +430,44 @@ function settings(admin) {
   if ($('#add-account')) $('#add-account').onclick = () => accountForm();
   for (const field of ['person-search','person-status','person-skill']) $('#'+field).oninput = listPeople;
   listPeople();
+  if (admin) {
+    const links = $('#import-links');
+    const linked = state.linked_people || [];
+    links.innerHTML = linked.map(person => {
+      const current = state.users.find(user => user.id === person.account_id);
+      return `<div class="offer"><div><b>${escape(person.name)}</b><div class="meta">Conta vinculada: ${escape(current ? current.name + ' · @' + current.login : 'indisponível')}</div></div>
+        <button type="button" data-linked="${escape(person.id)}">Editar vínculo</button></div>`;
+    }).join('') || '<p class="meta">Nenhum vínculo manual confirmado.</p>';
+    links.querySelectorAll('[data-linked]').forEach(button => {
+      button.onclick = () => {
+        const person = linked.find(person => person.id === button.dataset.linked);
+        const card = $('#person-card');
+        card.hidden = false;
+        card.innerHTML = `<h2 tabindex="-1">Vínculo de ${escape(person.name)}</h2>
+          <p class="meta">A alteração afeta as atribuições importadas vinculadas a esta conta. Trocas aprovadas são preservadas. Pedidos em aberto das atribuições alteradas serão encerrados.</p>
+          <form id="change-person-link"><label>Vincular a outra conta<select name="id" required><option value="">Selecione</option>
+          ${state.users.filter(user => user.active && user.id !== person.account_id).map(user =>
+            `<option value="${escape(user.id)}">${escape(user.name)} · @${escape(user.login)}</option>`).join('')}</select></label>
+          <div class="actions"><button class="primary">Salvar novo vínculo</button><button type="button" id="undo-person-link">Desfazer vínculo</button></div>
+          <p class="form-error status error" role="alert"></p></form>`;
+        const update = async id => {
+          const result = await api('change_person_link', {person_id:person.id,previous_id:person.account_id,id});
+          peopleSelection = id ? '' : person.id;
+          await refresh((id ? 'Vínculo alterado.' : 'Vínculo desfeito. Cadastro voltou para Sem acesso.') +
+            ' Atribuições atualizadas: ' + result.updated + '.');
+        };
+        bind('change-person-link', async ({id}) => {
+          if (confirm('Salvar o vínculo com a nova conta selecionada?')) await update(id);
+        });
+        $('#undo-person-link').onclick = event => {
+          if (confirm('Desfazer o vínculo? As atribuições afetadas voltam a ficar sem acesso.')) {
+            run(event.currentTarget, () => update(null), card.querySelector('.form-error'));
+          }
+        };
+        card.querySelector('h2').focus();
+      };
+    });
+  }
   if (peopleSelection) showPerson(peopleSelection, 'Dados');
 
 }
