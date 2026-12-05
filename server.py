@@ -11,6 +11,7 @@ import sqlite3
 import unicodedata
 from contextlib import closing
 from datetime import date, datetime
+from difflib import get_close_matches
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -210,6 +211,48 @@ def new_state(demo):
     return dict(users=users, rows=rows, requests=[], sessions={}, drafts={}, demo=demo)
 
 
+def import_person_id(name):
+    return hashlib.sha256(normalize(name).encode()).hexdigest()
+
+
+def import_people(state, rows):
+    people = dict(state.get('import_people', {}))
+    for row in rows:
+        if not row['owner']:
+            key = import_person_id(row['name'])
+            people.setdefault(key, {'id': key, 'name': row['name'], 'account_id': None})
+    return people
+
+
+def resolve_person(person, target, rows):
+    person['account_id'] = target['id']
+    person['requested'] = False
+    target['skills'] = list(dict.fromkeys([*target.get('skills', []), *person.get('skills', [])]))
+    if not target.get('email') and person.get('email'):
+        target['email'] = person['email']
+    for row in rows:
+        if not row['owner'] and import_person_id(row['name']) == person['id']:
+            row['owner'] = target['id']
+
+
+def import_review(rows, people, users):
+    names = {}
+    for user in users:
+        if user['active']:
+            names.setdefault(normalize(user['name']), []).append(public(user))
+    pending = {}
+    for row in rows:
+        key = import_person_id(row['name'])
+        record = people.get(key)
+        if row['owner'] or (record and record['account_id']):
+            continue
+        matches = get_close_matches(normalize(row['name']), names, n=3, cutoff=.65)
+        pending.setdefault(key, {'name': row['name'], 'suggestions': [
+            u['name'] + ' (@' + u['login'] + ')' for match in matches for u in names[match]
+        ][:3]})
+    return list(pending.values())
+
+
 def action(path, data, state, token):
     users, rows, requests = (state[key] for key in ('users', 'rows', 'requests'))
     sessions = state['sessions']
@@ -240,19 +283,50 @@ def action(path, data, state, token):
     can_bootstrap_owner = (user['role'] == 'admin'
         and not any(u['role'] == 'owner' for u in users)
         and sum(u['role'] == 'admin' and u['active'] for u in users) == 1)
+    people = import_people(state, rows) if admin or supervisor else {}
     if path == 'state':
         return dict(user=public(user), rows=rows, requests=requests,
                     users=[public(u) | {'email': u.get('email', '')} for u in users if admin or (supervisor and (u['id'] == user['id'] or u['role'] == 'volunteer'))] if admin or supervisor else [],
-                    can_bootstrap_owner=can_bootstrap_owner, skills=list(dict.fromkeys([*ROLES, *(r['role'] for r in rows), *(skill for u in users for skill in u.get('skills', []))]))), None
+                    can_bootstrap_owner=can_bootstrap_owner,
+                    pending_people=[person for person in people.values() if not person['account_id']],
+                    skills=list(dict.fromkeys([*ROLES, *(r['role'] for r in rows), *(skill for u in users for skill in u.get('skills', []))]))), None
     if path == 'logout':
         del sessions[token]
         state['drafts'].pop(token, None)
         return {}, ''
-    if path in ('account', 'toggle', 'preview', 'publish', 'approve', 'reject') and not admin:
+    if path in ('account', 'toggle', 'preview', 'publish', 'approve', 'reject', 'associate_person') and not admin:
         raise Problem('Esta ação é exclusiva de administradores.', 403)
-    if path in ('skills', 'person_details') and not (admin or supervisor):
+    if path in ('skills', 'person_details', 'pending_details', 'request_access') and not (admin or supervisor):
         raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
-    if path == 'bootstrap_owner':
+    if path in ('associate_person', 'pending_details', 'request_access'):
+        person = people.get(data.get('person_id'))
+        if not person or person['account_id']:
+            raise Problem('Esta pendência já foi resolvida ou não existe.', 409)
+        if path == 'associate_person':
+            target = next((u for u in users if u['id'] == data.get('id') and u['active']), None)
+            if not target:
+                raise Problem('Selecione uma conta ativa.')
+            resolve_person(person, target, rows)
+            state['revision'] = state.get('revision', 0) + 1
+        elif path == 'request_access':
+            person['requested'] = True
+        else:
+            if 'email' in data:
+                email = clean(data['email'])
+                if len(email) > 254 or (email and not re.fullmatch(r'[^\s@]+@[^\s@]+', email)):
+                    raise Problem('Informe um e-mail válido.')
+                person.update(email=email, reviewed=bool(data.get('reviewed')))
+            elif 'skills' in data:
+                skills = data['skills']
+                available = {normalize(role): role for role in (*ROLES, *(r['role'] for r in rows))}
+                available.update({normalize(role): role for u in users for role in u.get('skills', [])})
+                if not isinstance(skills, list) or any(normalize(skill) not in available for skill in skills):
+                    raise Problem('Selecione habilidades válidas.')
+                person['skills'] = list(dict.fromkeys(available[normalize(skill)] for skill in skills))
+            else:
+                raise Problem('Informe os dados ou as habilidades.')
+        state['import_people'] = people
+    elif path == 'bootstrap_owner':
         if not can_bootstrap_owner:
             raise Problem('A inicialização requer o único administrador ativo de uma instalação sem Owner.', 403)
         user['role'] = 'owner'
@@ -272,15 +346,19 @@ def action(path, data, state, token):
     elif path == 'account':
         if data.get('role') not in TEAM_ROLES | ({'admin'} if owner else set()):
             raise Problem('Você não pode conceder esse perfil.', 403)
-        new = account(data['name'], data['login'], data['password'], data['role'])
+        person = people.get(data.get('person_id'))
+        if data.get('person_id') and (not person or person['account_id']):
+            raise Problem('Esta pendência já foi resolvida ou não existe.', 409)
+        new = account(person['name'] if person else data['name'], data['login'], data['password'], data['role'])
         if any(u['login'] == new['login'] for u in users):
             raise Problem('Este usuário já existe.')
         if any(normalize(u['name']) == normalize(new['name']) for u in users):
             raise Problem('Já existe uma conta com este nome.')
         users.append(new)
-        for row in rows:
-            if not row['owner'] and normalize(row['name']) == normalize(new['name']):
-                row['owner'] = new['id']
+        if person:
+            resolve_person(person, new, rows)
+            state['import_people'] = people
+            state['revision'] = state.get('revision', 0) + 1
     elif path in ('skills', 'person_details'):
         target = next((u for u in users if u['id'] == data.get('id')), None)
         can_edit = target and (owner or target['id'] == user['id']
@@ -323,9 +401,13 @@ def action(path, data, state, token):
         if isinstance(source, dict):
             return source, None
         draft = validate(source, users)
+        for row in draft:
+            person = people.get(import_person_id(row['name']))
+            if person:
+                row['owner'] = person['account_id']
         draft_id = secrets.token_hex(12)
         state['drafts'][token] = dict(id=draft_id, rows=draft, revision=state.get('revision', 0))
-        return dict(rows=draft, id=draft_id), None
+        return dict(rows=draft, id=draft_id, pending=import_review(draft, people, users)), None
     elif path == 'publish':
         draft = state['drafts'].get(token)
         if not draft or data.get('id') != draft['id']:
@@ -338,7 +420,11 @@ def action(path, data, state, token):
         for row in incoming:
             previous = existing.get(tuple(row[k] for k in ('date', 'event', 'role', 'name')))
             row['id'] = previous['id'] if previous else secrets.token_hex(12)
-            row['owner'] = (previous.get('owner') if previous else None) or assigned_account(users, row['name'])
+            person = people.get(import_person_id(row['name']))
+            if previous and previous.get('owner'):
+                row['owner'] = previous['owner']
+            else:
+                row['owner'] = person['account_id'] if person else assigned_account(users, row['name'])
         # Replay approved transfers in approval order on the newly imported assignments.
         for request in sorted((r for r in reversed(requests) if r['status'] == 'approved'),
                               key=lambda r: r.get('approved_at', 0)):
@@ -354,6 +440,7 @@ def action(path, data, state, token):
             if previous:
                 row['id'] = previous['id']
         state['rows'] = [r for r in rows if r['date'][:7] not in months] + incoming
+        state['import_people'] = import_people({'import_people': people}, state['rows'])
         state['revision'] = state.get('revision', 0) + 1
         valid_ids = {r['id'] for r in state['rows']}
         for request in requests:

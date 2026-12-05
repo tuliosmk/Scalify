@@ -8,6 +8,7 @@ const roleNames = {owner:'Owner', admin:'Administrador', supervisor:'Supervisor'
 const administrators = new Set(['owner', 'admin']);
 const teamRoles = new Set(['volunteer', 'supervisor']);
 const tabs = {schedule:'Escalas', wall:'Mural de trocas', settings:'Configurações'};
+let peopleSelection = '';
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
 }[char]));
@@ -107,7 +108,7 @@ function bind(id, fn) {
   form.onsubmit = event => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(form));
-    run(event.submitter || form.querySelector('button'), () => fn(data), form.querySelector('.form-error'));
+    run(event.submitter || form.querySelector('button'), () => fn(data), form.querySelector('.form-error') || form.closest('#person-card')?.querySelector('.form-error'));
   };
 }
 
@@ -202,6 +203,10 @@ function importView() {
       <table><thead><tr><th>Data</th><th>Culto ou turno</th><th>Função</th><th>Voluntário</th></tr></thead><tbody>
       ${result.rows.map(row=>`<tr><td>${day(row.date)}</td><td>${escape(row.event)}</td><td>${escape(row.role)}</td><td>${escape(row.name)}</td></tr>`).join('')}
       </tbody></table></div><p class="meta">${result.rows.length} atribuições. A publicação substitui os dados dos meses incluídos e reaplica as trocas aprovadas quando encontra a atribuição original. Meses: ${months.map(month).join(', ')}.</p>
+      ${result.pending?.length ? `<h3>Vínculos pendentes</h3><ul>${result.pending.map(person =>
+        `<li><span></span><span><b>${escape(person.name)}</b><span class="meta">${person.suggestions.length ?
+          'Possível correspondência: ' + escape(person.suggestions.join(', ')) : 'Sem conta vinculada'}</span></span></li>`).join('')}</ul>
+        <p class="meta">Depois de publicar, resolva os vínculos em Configurações → Pessoas.</p>` : ''}
       <div><button class="primary" id="publish">Publicar escala</button></div></section>`;
     $('#publish').onclick = event => run(event.currentTarget, async () => {
       await api('publish', {id:result.id});
@@ -274,83 +279,158 @@ function settings(admin) {
   const eligible = state.users.filter(u => u.id !== state.user.id && u.active);
   const roleOptions = (roles, selected) => roles.map(role =>
     `<option value="${role}" ${role===selected?'selected':''}>${roleNames[role]}</option>`).join('');
-  screen.innerHTML = hero('Configurações','Gerencie os dados e os acessos da equipe.') +
+  const heading = hero('Pessoas','Configurações da equipe') +
     (state.can_bootstrap_owner ? '<section class="card panel stack"><h2>Titularidade</h2><p>Inicialize o Owner com a sua conta administrativa. Depois, você pode transferir a titularidade para a conta vinculada à escala.</p><div><button data-action="bootstrap_owner">Inicializar Owner</button></div></section>' : '') +
     (owner && eligible.length ? `<section class="card panel stack"><h2>Titularidade</h2>
      <form id="transfer-owner"><label>Conta ativa<select name="id" required><option value="">Selecione</option>
      ${eligible.map(u => `<option value="${u.id}">${escape(u.name)} · ${escape(u.login)}</option>`).join('')}</select></label>
-     <div><button>Transferir titularidade</button></div><p class="form-error status error" role="alert"></p></form></section>` : '') +
-    (admin ? `
-    <section class="card panel stack"><h2>Criar conta</h2>
-    <form id="account"><label>Nome completo conforme a escala<input name="name" maxlength="120" required></label>
-    <label>Usuário<input name="login" maxlength="100" required></label>
-    <label>Senha inicial<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
-    <label>Perfil<select name="role">${roleOptions(owner ? ['volunteer','supervisor','admin'] : ['volunteer','supervisor'], 'volunteer')}</select></label>
-    <div><button class="primary">Criar conta</button></div><p class="form-error status error" role="alert"></p></form></section>
-    <section class="card panel stack"><h2>Contas cadastradas</h2>
-    ${state.users.map(u=>`<div class="offer"><span class="line"><b>${escape(u.name)}</b><br>
-    <span class="meta">${escape(u.login)} · ${roleNames[u.role]} · ${u.active?'Ativo':'Inativo'}</span></span>
-    <div class="actions">
-    ${u.id!==state.user.id && u.role!=='owner' && (owner || teamRoles.has(u.role)) ? `<button data-action="toggle" data-id="${u.id}">${u.active?'Desativar':'Ativar'}</button>`:''}
-    ${owner && u.id!==state.user.id && u.role!=='owner' ? `<form class="role-form" data-id="${u.id}"><label>Perfil de ${escape(u.name)}<select name="role">${roleOptions(['volunteer','supervisor','admin'],u.role)}</select></label><button>Salvar perfil</button></form>`:''}
-    </div></div>`).join('')}</section>` : '');
-  const volunteers = state.users.filter(u => owner || u.id === state.user.id ||
-    (admin ? teamRoles.has(u.role) : u.role === 'volunteer'));
-  if (volunteers.length) {
-    screen.insertAdjacentHTML('beforeend', `<section class="card panel stack"><h2>Habilidades dos voluntários</h2>
-      <form id="skills"><label>Voluntário<select name="id">
-      ${volunteers.map(u=>`<option value="${u.id}">${escape(u.name)}</option>`).join('')}</select></label>
-      <label>E-mail de contato<input type="email" id="person-email" maxlength="254"></label><div><button type="button" id="save-person">Salvar dados</button></div><div id="skill-options" class="stack"></div><div><button class="primary">Salvar habilidades</button></div><p class="form-error status error" role="alert"></p></form>
-      </section>`);
-    const form = $('#skills');
-    const showSkills = () => {
-      const user = volunteers.find(u=>u.id===form.elements.id.value);
-      $('#person-email').value = user.email || '';
-      $('#skill-options').innerHTML=(state.skills||[]).map(skill=>`<label class="check">
-        <input type="checkbox" name="skill" value="${escape(skill)}"
-        ${(user.skills||[]).some(s=>normalize(s)===normalize(skill))?'checked':''}> ${escape(skill)}</label>`).join('');
-    };
-    form.elements.id.onchange=showSkills;
-    showSkills();
-    $('#save-person').onclick = event => {
-      const user = volunteers.find(u => u.id === form.elements.id.value);
-      const email = $('#person-email').value.trim();
-      run(event.currentTarget, async () => {
-        await api('person_details', {id:user.id,email});
-        user.email = email;
-        showToast('Dados salvos', user.name);
-      }, form.querySelector('.form-error'));
-    };
-    bind('skills', async data => {
-      const user = volunteers.find(user => user.id === data.id);
-      const skills = new FormData(form).getAll('skill');
-      await api('skills', {id:data.id, skills});
-      user.skills = skills;
-      showToast('Habilidades salvas', 'As alterações de ' + user.name + ' foram salvas.');
+     <div><button>Transferir titularidade</button></div><p class="form-error status error" role="alert"></p></form></section>` : '') 
+  const people = [...state.users, ...(state.pending_people || [])];
+  const isPending = person => !person.login;
+  const accessStatus = person => isPending(person) ? 'Sem acesso' : person.active ? 'Ativo' : 'Inativo';
+  const allowEdit = person => isPending(person) || owner || person.id === state.user.id ||
+    (admin ? teamRoles.has(person.role) : person.role === 'volunteer');
+  const roleChoices = owner ? ['volunteer','supervisor','admin'] : ['volunteer','supervisor'];
+  screen.innerHTML = heading + `
+    <section class="card panel stack"><h2>Equipe</h2>
+      <div class="tools">
+        <label>Buscar pessoa<input type="search" id="person-search"></label>
+        <label>Situação do acesso<select id="person-status"><option value="">Todas</option><option>Sem acesso</option><option>Ativo</option><option>Inativo</option></select></label>
+        <label>Habilidade<select id="person-skill"><option value="">Todas</option>${state.skills.map(skill => `<option>${escape(skill)}</option>`).join('')}</select></label>
+      </div>
+      ${admin ? '<div><button id="add-account">Criar conta avulsa</button></div>' : ''}
+      <div id="people-list"></div>
+    </section>
+    <section class="card panel stack" id="person-card" hidden></section>`;
+
+  function listPeople() {
+    const search = normalize($('#person-search').value.trim());
+    const status = $('#person-status').value;
+    const skill = $('#person-skill').value;
+    const filtered = people.filter(person => normalize(person.name).includes(search) &&
+      (!status || accessStatus(person) === status) && (!skill || (person.skills || []).includes(skill)));
+    $('#people-list').innerHTML = filtered.map(person => `<div class="offer">
+      <div><b>${escape(person.name)}</b><div class="meta">${accessStatus(person)}
+      ${isPending(person) ? ' · Vínculo pendente' + (person.reviewed ? '' : ' · Cadastro a completar') +
+        (person.requested ? ' · Acesso solicitado' : '') : ' · ' + roleNames[person.role]}</div></div>
+      <button type="button" data-person="${escape(person.id)}">Abrir ficha</button>
+    </div>`).join('') || '<p class="meta">Nenhuma pessoa encontrada.</p>';
+    $('#people-list').querySelectorAll('[data-person]').forEach(button => {
+      button.onclick = () => showPerson(button.dataset.person, 'Dados', true);
     });
   }
+
+  function accountForm(person) {
+    const card = $('#person-card');
+    card.hidden = false;
+    card.innerHTML = `<h2>${person ? 'Criar acesso para ' + escape(person.name) : 'Criar conta'}</h2>
+      <form id="account">
+      <label>Nome conforme a escala<input name="name" maxlength="120" required ${person ? 'readonly value="' + escape(person.name) + '"' : ''}></label>
+      <label>Usuário<input name="login" maxlength="100" required></label>
+      <label>Senha inicial<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+      <label>Perfil<select name="role">${roleOptions(roleChoices, 'volunteer')}</select></label>
+      <div class="actions"><button class="primary">Criar acesso</button><button type="button" id="cancel-account">Cancelar</button></div>
+      <p class="form-error status error" role="alert"></p></form>`;
+    $('#cancel-account').onclick = () => person ? showPerson(person.id, 'Acesso', true) : card.hidden = true;
+    bind('account', async data => {
+      if (person) data.person_id = person.id;
+      await api('account', data);
+      peopleSelection = '';
+      await refresh();
+      showToast('Acesso criado', data.name.trim() + ' já pode entrar no Scalify.');
+    });
+    card.querySelector('input:not([readonly])').focus();
+  }
+
+  function showPerson(id, tab, moveFocus = false) {
+    const person = people.find(person => person.id === id);
+    if (!person) return;
+    peopleSelection = id;
+    const pending = isPending(person);
+    const editable = allowEdit(person);
+    const card = $('#person-card');
+    card.hidden = false;
+    card.innerHTML = `<h2 tabindex="-1">${escape(person.name)}</h2><div class="actions" aria-label="Seções da ficha">
+      ${['Dados','Habilidades','Acesso'].map(section => `<button type="button" data-section="${section}" ${tab===section?'aria-current="true"':''}>${section}</button>`).join('')}
+      </div><div id="person-section"></div><p class="form-error status error" role="alert"></p>`;
+    card.querySelectorAll('[data-section]').forEach(button => {
+      button.onclick = () => {
+        showPerson(id, button.dataset.section);
+        card.querySelector('[aria-current]').focus();
+      };
+    });
+    const section = $('#person-section');
+    if (tab === 'Dados') {
+      section.innerHTML = `<form id="person-edit"><label>E-mail de contato<input name="email" type="email" maxlength="254" value="${escape(person.email || '')}" ${editable?'':'readonly'}></label>
+        ${pending ? `<label class="check"><input name="reviewed" type="checkbox" ${person.reviewed?'checked':''}>Cadastro revisado</label>` : ''}
+        ${editable ? '<div><button class="primary">Salvar dados</button></div>' : ''}</form>`;
+      if (editable) bind('person-edit', async data => {
+        const payload = {email:data.email, reviewed:Boolean(data.reviewed)};
+        await api(pending ? 'pending_details' : 'person_details', {...payload,id,person_id:id});
+        Object.assign(person,payload);
+        listPeople();
+        showToast('Dados salvos', person.name);
+      });
+    } else if (tab === 'Habilidades') {
+      section.innerHTML = `<form id="person-edit"><div class="stack">${state.skills.map(skill =>
+        `<label class="check"><input name="skills" type="checkbox" value="${escape(skill)}"
+         ${(person.skills || []).includes(skill)?'checked':''} ${editable?'':'disabled'}> ${escape(skill)}</label>`).join('')}</div>
+        ${editable ? '<div><button class="primary">Salvar habilidades</button></div>' : ''}</form>`;
+      if (editable) bind('person-edit', async () => {
+        const skills = new FormData($('#person-edit')).getAll('skills');
+        await api(pending ? 'pending_details' : 'skills',
+          {id,person_id:id,skills});
+        person.skills = skills;
+        listPeople();
+        showToast('Habilidades salvas', person.name);
+      });
+    } else if (pending) {
+      section.innerHTML = `<p>Sem acesso · Vínculo pendente</p>${admin ? `
+        <form id="associate-person"><label>Associar a usuário existente<select name="id" required><option value="">Selecione uma conta ativa</option>
+        ${state.users.filter(user => user.active).map(user => `<option value="${escape(user.id)}">${escape(user.name)} · @${escape(user.login)}</option>`).join('')}</select></label>
+        <div class="actions"><button class="primary">Confirmar associação</button><button type="button" id="create-for-person">Criar novo acesso</button></div></form>` :
+        `<button id="request-access" ${person.requested?'disabled':''}>${person.requested?'Acesso solicitado':'Solicitar acesso ao Admin'}</button>`}`;
+      if (admin) {
+        bind('associate-person', async data => {
+          await api('associate_person', {person_id:id,id:data.id});
+          peopleSelection = '';
+          await refresh('Atribuições vinculadas à conta existente.');
+        });
+        $('#create-for-person').onclick = () => accountForm(person);
+      } else {
+        $('#request-access').onclick = event => run(event.currentTarget, async () => {
+          await api('request_access', {person_id:id});
+          person.requested = true;
+          listPeople();
+          showPerson(id, 'Acesso');
+          showToast('Acesso solicitado', person.name);
+        }, card.querySelector('.form-error'));
+      }
+    } else {
+      section.innerHTML = `<p>@${escape(person.login)} · ${roleNames[person.role]} · ${accessStatus(person)}</p>
+        ${admin && id!==state.user.id && person.role!=='owner' && (owner || teamRoles.has(person.role)) ?
+          `<button data-action="toggle" data-id="${escape(id)}">${person.active?'Desativar':'Ativar'} acesso</button>` : ''}
+        ${owner && id!==state.user.id && person.role!=='owner' ? `<form id="role-form"><label>Perfil<select name="role">
+        ${roleOptions(roleChoices,person.role)}</select></label><div><button>Salvar perfil</button></div></form>` : ''}`;
+      if ($('#role-form')) bind('role-form', async data => {
+        await api('account_role', {id,role:data.role});
+        await refresh('Perfil atualizado.');
+      });
+    }
+    if (moveFocus) card.querySelector('h2').focus();
+  }
+
   if ($('#transfer-owner')) bind('transfer-owner', async ({id}) => {
-    const target = eligible.find(u => u.id === id);
+    const target = eligible.find(user => user.id === id);
     if (!target || !confirm('Transferir a titularidade para ' + target.name + '? Sua conta voltará a ser Administrador.')) return;
     await api('transfer_owner', {id});
     await refresh('Titularidade transferida.');
   });
-  screen.querySelectorAll('.role-form').forEach(form => {
-    form.onsubmit = event => {
-      event.preventDefault();
-      run(event.submitter, async () => {
-        await api('account_role', {id:form.dataset.id,role:form.elements.role.value});
-        await refresh('Perfil atualizado.');
-      });
-    };
-  });
-  if ($('#account')) bind('account', async data => {
-    const form = $('#account');
-    await api('account', data);
-    form.reset();
-    showToast('Acesso criado', data.name.trim() + ' já pode entrar no Scalify.');
-    await refresh();
-  });
+  if ($('#add-account')) $('#add-account').onclick = () => accountForm();
+  for (const field of ['person-search','person-status','person-skill']) $('#'+field).oninput = listPeople;
+  listPeople();
+  if (peopleSelection) showPerson(peopleSelection, 'Dados');
+
 }
 
 nav.onclick = event => {
@@ -375,6 +455,7 @@ $('#logout').onclick = event => run(event.currentTarget, async () => {
   hideToast();
   compatibleOnly = false;
   active = 'schedule';
+  peopleSelection = '';
   await refresh();
 });
 refresh().catch(error => notice(error.message, true));
