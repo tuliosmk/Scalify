@@ -24,6 +24,11 @@ ROOT = Path(__file__).resolve().parent
 COOKIE = 'vj_session'
 ROLES = ('Redação', 'Foto', 'Vídeo', 'Vídeo Reels', 'Vídeo TV', 'Designer', 'Supervisão')
 ASSETS = {'/scalify-icone-01.svg': ('scalify-icone-01.svg', 'image/svg+xml'),
+          '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
+          '/pwa.js': ('pwa.js', 'text/javascript'),
+          '/sw.js': ('sw.js', 'text/javascript'),
+          '/scalify-192.png': ('scalify-192.png', 'image/png'),
+          '/scalify-512.png': ('scalify-512.png', 'image/png'),
           '/': ('index.html', 'text/html'), '/style.css': ('style.css', 'text/css'),
           '/app.js': ('app.js', 'text/javascript')}
 

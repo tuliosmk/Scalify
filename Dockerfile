@@ -7,6 +7,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --system --uid 10001 --create-home scalify
 
 COPY app.js style.css index.html server.py avatar_store.py cloud_store.py sample.json start.sh CHANGELOG.md scalify-icone-01.svg ./
+COPY manifest.webmanifest pwa.js sw.js scalify-192.png scalify-512.png ./
 USER scalify
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=12s --start-period=15s --retries=3 \

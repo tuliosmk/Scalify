@@ -1,5 +1,9 @@
 # Histórico do Scalify
 
+## 0.3.3
+
+- Instale o Scalify pelo navegador para abrir o Painel de Escalas em uma janela própria.
+
 ## 0.3.2
 
 - Nova tela de login Painel de Escalas, com a marca Scalify e campos legíveis nos temas claro e escuro.
