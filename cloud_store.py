@@ -8,7 +8,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 
-ASSIGNMENT_METADATA = ('assignment_version', 'confirmation', 'manual_source')
+ASSIGNMENT_METADATA = ('assignment_version', 'confirmation', 'manual_source', 'cancelled')
 
 
 def store_assignment_metadata(state, rows):
@@ -26,6 +26,17 @@ class CloudStore:
 
     def connect(self):
         return psycopg.connect(self.dsn, sslmode='verify-full', connect_timeout=8)
+
+    def ready(self):
+        with self.connect() as db:
+            db.execute("set local statement_timeout = '2s'")
+            initialized = db.execute(
+                "select 1 from verbo_janga.estado where id = 1"
+            ).fetchone()
+            if initialized is None:
+                return False
+            db.execute("select 1 from verbo_janga.escalas limit 0")
+            return True
 
     def start(self, sqlite_path, new_state, require_initialized=False):
         with self.connect() as db:

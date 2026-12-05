@@ -134,6 +134,7 @@ function schedule(admin, canManage) {
     for (const row of rows) {
       if ((selectedMonth && !row.date.startsWith(selectedMonth)) || (event && row.event !== event) ||
         ($('#mine')?.checked && row.owner !== state.user.id)) continue;
+      if (row.cancelled && !canManage && row.owner !== state.user.id) continue;
       const key = JSON.stringify([row.date,row.event]);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(row);
@@ -143,23 +144,29 @@ function schedule(admin, canManage) {
     $('#calendar').innerHTML = months.map(m => {
       const cards = shown.filter(group => group[0].date.startsWith(m)).map(group => {
         const {date,event} = group[0];
+        const cardRows = rows.filter(row => row.date === date && row.event === event);
+        const cancelledCount = cardRows.filter(row => row.cancelled).length;
+        const activeCount = cardRows.length - cancelledCount;
+        const visibleRows = group.filter(row => !row.cancelled || row.owner === state.user.id);
         return `<article class="card schedule-card ${/^culto/i.test(event)?'special':''}"><header>
           <div><time datetime="${date}">${day(date)}</time><h2>${escape(event)}</h2></div>
           ${canManage && date >= state.today ? `<details class="schedule-actions"><summary aria-label="Opções de ${escape(event)} em ${day(date)}">⋯</summary>
             <div class="schedule-actions-menu">
-              <button type="button" data-schedule-action="swap" data-card="${escape(group[0].id)}">Trocar voluntários</button>
+              ${activeCount ? `<button type="button" data-schedule-action="swap" data-card="${escape(group[0].id)}">Trocar voluntários</button>
               <button type="button" data-schedule-action="replace" data-card="${escape(group[0].id)}">Substituir voluntário</button>
+              <button type="button" data-schedule-action="cancel" data-card="${escape(group[0].id)}">Cancelar atividade</button>` : ''}
+              ${cancelledCount ? `<button type="button" data-schedule-action="restore" data-card="${escape(group[0].id)}">Atividades canceladas (${cancelledCount})</button>` : ''}
             </div></details>` : ''}</header><ul>
-          ${group.map(row => {
+          ${visibleRows.map(row => {
             const mine = row.owner === state.user.id;
             return `<li${mine ? ' class="own-assignment"' : ''}><span class="ico" aria-hidden="true">${icons[row.role] || '•'}</span><span>
               <strong>${escape(row.role)}</strong><b class="line">${escape(row.name)}</b>
               ${mine ? '<span class="assignment-label">Sua atribuição</span>' : ''}
-              <span class="pill ${row.confirmation ? 'pill--approved' : 'pill--open'}">
-                ${row.confirmation ? 'Confirmado' : 'Pendente'}</span>
-              ${mine && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
+              <span class="pill ${row.cancelled ? 'pill--outdated' : row.confirmation ? 'pill--approved' : 'pill--open'}">
+                ${row.cancelled ? 'Cancelada' : row.confirmation ? 'Confirmado' : 'Pendente'}</span>
+              ${mine && !row.cancelled && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
             </span></li>`;
-          }).join('')}</ul></article>`;
+          }).join('') || '<li><span></span><span class="meta">Nenhuma atividade ativa neste culto.</span></li>'}</ul></article>`;
       });
       return cards.length ? `<h2 class="month">${month(m)}</h2><div class="grid">${cards.join('')}</div>` : '';
     }).join('') || '<p class="card panel meta">Nenhuma escala encontrada.</p>';
@@ -177,7 +184,10 @@ function schedule(admin, canManage) {
         const menu = button.closest('details');
         menu.open = false;
         const row = rows.find(item => item.id === button.dataset.card);
-        openAssignmentEditor(row, button.dataset.scheduleAction === 'swap', menu.querySelector('summary'));
+        const action = button.dataset.scheduleAction;
+        const opener = menu.querySelector('summary');
+        if (action === 'cancel' || action === 'restore') openActivityStatus(row, action === 'restore', opener);
+        else openAssignmentEditor(row, action === 'swap', opener);
       };
     });
   }
@@ -199,7 +209,7 @@ function schedule(admin, canManage) {
     const qualified = (id, role) => accounts.get(id)?.skills.some(skill => normalize(skill) === normalize(role));
     const slotLabel = row => `${day(row.date)} · ${escape(row.event)} · ${escape(row.role)}`;
     const option = (id, label) => `<option value="${escape(id)}">${label}</option>`;
-    const sources = rows.filter(row => row.date === cardRow.date && row.event === cardRow.event &&
+    const sources = rows.filter(row => !row.cancelled && row.date === cardRow.date && row.event === cardRow.event &&
       (!isSwap || accounts.has(row.owner)));
     const options = sources.map(row => option(row.id, `${escape(row.name)} · ${escape(row.role)}`)).join('');
     panel.innerHTML = `<h2 id="assignment-dialog-title">${isSwap ? 'Trocar voluntários' : 'Substituir voluntário'}</h2>
@@ -235,7 +245,7 @@ function schedule(admin, canManage) {
 
     function updateCandidates() {
       const row = sources.find(item => item.id === sourceField.value);
-      const available = !row ? [] : isSwap ? rows.filter(item => item.date >= state.today && item.owner !== row.owner &&
+      const available = !row ? [] : isSwap ? rows.filter(item => !item.cancelled && item.date >= state.today && item.owner !== row.owner &&
         qualified(item.owner, row.role) && qualified(row.owner, item.role)) :
         state.assignment_accounts.filter(account => account.id !== row.owner && qualified(account.id, row.role));
       candidates = new Map(available.map(item => [item.id,item]));
@@ -267,6 +277,53 @@ function schedule(admin, canManage) {
     updateCandidates();
     panel.showModal();
   }
+  function openActivityStatus(cardRow, restore, opener) {
+    const activities = rows.filter(row => row.date === cardRow.date && row.event === cardRow.event &&
+      Boolean(row.cancelled) === restore);
+    const panel = document.createElement('dialog');
+    panel.className = 'assignment-dialog';
+    panel.setAttribute('aria-labelledby', 'activity-dialog-title');
+    panel.innerHTML = `<h2 id="activity-dialog-title">${restore ? 'Atividades canceladas' : 'Cancelar atividade'}</h2>
+      <p class="meta">${day(cardRow.date)} · ${escape(cardRow.event)}</p>
+      <form id="activity-status-form">
+        <label>Atividade<select name="activity" required><option value="">Selecione uma atividade</option>
+          ${activities.map(row => `<option value="${escape(row.id)}">${escape(row.role)} · ${escape(row.name)}${restore ? ' · Cancelada' : ''}</option>`).join('')}
+        </select></label>
+        <div class="assignment-review" aria-live="polite" hidden></div>
+        <p class="form-error status error" role="alert"></p>
+        <div class="actions"><button type="button" class="cancel-assignment-edit">Voltar</button>
+          <button class="primary${restore ? '' : ' activity-destructive'}" disabled>
+            ${restore ? 'Reativar atividade' : 'Confirmar cancelamento'}
+          </button></div>
+      </form>`;
+    screen.append(panel);
+    const field = panel.querySelector('select');
+    const submit = panel.querySelector('.primary');
+    const review = panel.querySelector('.assignment-review');
+    field.onchange = () => {
+      const row = activities.find(item => item.id === field.value);
+      submit.disabled = !row;
+      review.hidden = !row;
+      if (row) review.innerHTML = `<p><strong>${escape(row.role)} · ${escape(row.name)}</strong><br>
+        ${restore ? 'A atribuição voltará como Pendente.' :
+          'A atribuição sairá da escala ativa. Pedidos de troca em aberto serão encerrados.'}</p>`;
+    };
+    panel.querySelector('.cancel-assignment-edit').onclick = () => panel.close();
+    panel.onclose = () => {
+      panel.remove();
+      if (opener.isConnected) opener.focus();
+    };
+    bind('activity-status-form', async ({activity}) => {
+      const row = activities.find(item => item.id === activity);
+      if (!row) return;
+      await api(restore ? 'restore_assignment' : 'cancel_assignment', {id:row.id, version:assignmentVersion(row)});
+      panel.close();
+      await reloadCalendar(restore ? 'Atividade ' + row.role + ' reativada. Confirmação pendente.' :
+        'Atividade ' + row.role + ' cancelada.');
+    });
+    panel.showModal();
+  }
+
   for (const field of document.querySelectorAll('.tools input,.tools select')) field.oninput = filter;
   if (admin) $('#open-import').onclick = importView;
   filter();
@@ -330,11 +387,11 @@ function importView() {
 }
 
 function wall(admin) {
-  const own = state.rows.filter(row=>row.owner===state.user.id && row.date>=state.today &&
+  const own = state.rows.filter(row=>!row.cancelled && row.owner===state.user.id && row.date>=state.today &&
     !state.requests.some(request=>request.status==='open' && request.row.id===row.id));
   const skills = new Set((state.user.skills || []).map(normalize));
   const qualifiedFor = role => skills.has(normalize(role));
-  const status = {open:'Aberto', approved:'Aprovado', rejected:'Recusado', outdated:'Atribuição substituída'};
+  const status = {open:'Aberto', approved:'Aprovado', rejected:'Recusado', outdated:'Atribuição substituída', cancelled:'Atividade cancelada'};
   screen.innerHTML = hero('Mural de trocas','Acompanhe os pedidos e as ofertas de cobertura.') +
     (own.length ? `<section class="card panel stack"><h2>Pedir troca</h2>
     <form id="request"><label>Minha atribuição<select name="id" required><option value="">Selecione</option>

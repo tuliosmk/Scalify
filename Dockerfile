@@ -10,5 +10,5 @@ COPY app.js style.css index.html server.py cloud_store.py sample.json start.sh .
 USER scalify
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=12s --start-period=15s --retries=3 \
-    CMD ["python", "-c", "import json, urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8000/api/state', timeout=10); assert json.load(r).get('user') is None"]
+    CMD ["python", "-c", "import json, urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=10); assert json.load(r).get('status') == 'ok'"]
 CMD ["sh", "/app/start.sh"]

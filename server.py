@@ -244,6 +244,8 @@ def edit_assignments(state, user, data, today):
     row = rows.get(data.get('id'))
     if not row or assignment_version(row) != data.get('version'):
         raise Problem('A atribuição mudou. Atualize a página e tente novamente.', 409)
+    if row.get('cancelled'):
+        raise Problem('Reative esta atividade antes de editar a atribuição.', 409)
     if row['date'] < today:
         raise Problem('Só é possível editar atribuições de hoje ou de datas futuras.', 409)
     other_id = data.get('swap_id')
@@ -251,6 +253,8 @@ def edit_assignments(state, user, data, today):
         other = rows.get(other_id)
         if not other or other is row or assignment_version(other) != data.get('swap_version'):
             raise Problem('A outra atribuição mudou. Atualize a página e tente novamente.', 409)
+        if other.get('cancelled'):
+            raise Problem('A outra atividade foi cancelada.', 409)
         if other['date'] < today:
             raise Problem('Só é possível trocar atribuições de hoje ou de datas futuras.', 409)
         if row['owner'] == other['owner']:
@@ -268,7 +272,7 @@ def edit_assignments(state, user, data, today):
             raise Problem('Cada voluntário precisa estar ativo e ter a habilidade exigida pela função que vai assumir.', 409)
     changed_ids = {r['id'] for r, _, _ in changes}
     occupied = {(r['date'], normalize(r['event']), normalize(r['role']), r['owner'])
-                for r in rows.values() if r['id'] not in changed_ids}
+                for r in rows.values() if r['id'] not in changed_ids and not r.get('cancelled')}
     for r, account_id, _ in changes:
         slot = (r['date'], normalize(r['event']), normalize(r['role']), account_id)
         if slot in occupied:
@@ -290,6 +294,37 @@ def edit_assignments(state, user, data, today):
         for request in state['requests']:
             if request['status'] == 'open' and request['row']['id'] in edited_ids:
                 request['status'] = 'outdated'
+
+
+def change_activity_status(state, user, data, today, cancel):
+    row = next((r for r in state['rows'] if r['id'] == data.get('id')), None)
+    if not row or assignment_version(row) != data.get('version'):
+        raise Problem('A atividade mudou. Atualize a página e tente novamente.', 409)
+    if row['date'] < today:
+        raise Problem('Só é possível alterar atividades de hoje ou de datas futuras.', 409)
+    if bool(row.get('cancelled')) == cancel:
+        return
+    if not cancel and row['owner'] and any(
+        other is not row and not other.get('cancelled') and other['owner'] == row['owner']
+        and other['date'] == row['date'] and normalize(other['event']) == normalize(row['event'])
+        and normalize(other['role']) == normalize(row['role']) for other in state['rows']
+    ):
+        raise Problem('Este voluntário já está nesta função no mesmo culto.', 409)
+    at = datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat()
+    row.setdefault('manual_source', assignment_key(row))
+    row['assignment_version'] = secrets.token_hex(12)
+    row.pop('confirmation', None)
+    if cancel:
+        row['cancelled'] = True
+        for request in state['requests']:
+            if request['status'] == 'open' and request['row']['id'] == row['id']:
+                request['status'] = 'cancelled'
+    else:
+        row.pop('cancelled', None)
+    state.setdefault('activity_status_changes', []).append(dict(
+        id=row['id'], date=row['date'], event=row['event'], role=row['role'], actor=user['id'],
+        at=at, action='cancelled' if cancel else 'restored'))
+    state['revision'] = state.get('revision', 0) + 1
 
 
 def resolve_person(person, target, rows):
@@ -374,12 +409,18 @@ def action(path, data, state, token):
         if not (admin or supervisor):
             raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
         edit_assignments(state, user, data, today)
+    elif path in ('cancel_assignment', 'restore_assignment'):
+        if not (admin or supervisor):
+            raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
+        change_activity_status(state, user, data, today, path == 'cancel_assignment')
     elif path == 'confirm_assignment':
         row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
         if not row:
             raise Problem('Você só pode confirmar suas próprias atribuições.', 403)
         if assignment_version(row) != data.get('version'):
             raise Problem('A atribuição mudou. Atualize a página e confira a escala.', 409)
+        if row.get('cancelled'):
+            raise Problem('Esta atividade foi cancelada.', 409)
         row.setdefault('confirmation', dict(
             account_id=user['id'], at=datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat()))
     elif path == 'change_person_link':
@@ -550,26 +591,29 @@ def action(path, data, state, token):
                 assignee = request.get('approved_id') or assigned_account(users, request['approved'])
                 match.update(id=original['id'], name=request['approved'], owner=assignee)
         # Preserve edits to the originally imported assignment, even if the input still names the old volunteer.
+        by_id = {r['id']: r for r in rows}
         by_source = {tuple(r['manual_source']): r for r in rows if 'manual_source' in r}
         for row, source in zip(incoming, source_keys):
-            edited = by_source.get(tuple(source)) or existing.get(tuple(assignment_key(row)))
+            edited = (by_source.get(tuple(source)) or by_id.get(row['id'])
+                      or existing.get(tuple(assignment_key(row))))
             if edited and 'manual_source' in edited:
                 row.update(id=edited['id'], name=edited['name'], owner=edited['owner'],
                            manual_source=edited['manual_source'])
-        by_id = {r['id']: r for r in rows}
         # Preserve identity and confirmation only for the same assignment.
         for row in incoming:
             previous = by_id.get(row['id']) or existing.get(tuple(assignment_key(row)))
             if previous and assignment_key(row) == assignment_key(previous) and row['owner'] == previous['owner']:
                 row['id'] = previous['id']
-                for key in ('assignment_version', 'confirmation', 'manual_source'):
+                for key in ('assignment_version', 'confirmation', 'manual_source', 'cancelled'):
                     if key in previous:
                         row[key] = previous[key]
             elif previous:
                 row['assignment_version'] = secrets.token_hex(12)
         if len({r['id'] for r in incoming}) != len(incoming):
             raise Problem('A importação contém versões duplicadas de uma atribuição editada. Revise as linhas antes de publicar.', 409)
-        state['rows'] = [r for r in rows if r['date'][:7] not in months] + incoming
+        incoming_ids = {r['id'] for r in incoming}
+        state['rows'] = [r for r in rows if r['date'][:7] not in months
+                         or (r.get('cancelled') and r['id'] not in incoming_ids)] + incoming
         state['import_people'] = import_people({'import_people': people}, state['rows'])
         state['revision'] = state.get('revision', 0) + 1
         valid_ids = {r['id']: r['owner'] for r in state['rows']}
@@ -581,6 +625,8 @@ def action(path, data, state, token):
         row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
         if not row:
             raise Problem('Selecione uma atribuição própria para pedir troca.', 403)
+        if row.get('cancelled'):
+            raise Problem('Esta atividade foi cancelada.', 409)
         if row['date'] < today:
             raise Problem('A data desta atribuição já passou.', 409)
         if any(r['row']['id'] == row['id'] and r['status'] == 'open' for r in requests):
@@ -608,10 +654,10 @@ def action(path, data, state, token):
         else:
             offer = next((o for o in request['offers'] if o['id'] == data.get('offer')), None)
             row = next((r for r in rows if r['id'] == request['row']['id'] and r['owner'] == request['owner']), None)
-            if not row or not offer or not any(u['id'] == offer['id'] and u['active'] and
+            if not row or row.get('cancelled') or not offer or not any(u['id'] == offer['id'] and u['active'] and
                     required_skill in {normalize(skill) for skill in u.get('skills', [])} for u in users):
                 raise Problem('A atribuição ou a oferta está indisponível.', 409)
-            if any(r['id'] != row['id'] and r['date'] == row['date'] and
+            if any(not r.get('cancelled') and r['id'] != row['id'] and r['date'] == row['date'] and
                    normalize(r['event']) == normalize(row['event']) and
                    normalize(r['role']) == normalize(row['role']) and r['owner'] == offer['id']
                    for r in rows):
@@ -639,7 +685,28 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def health(self, check_database):
+        ready = True
+        if check_database:
+            try:
+                if self.server.cloud:
+                    ready = self.server.cloud.ready()
+                else:
+                    uri = Path(self.server.db).resolve().as_uri() + '?mode=ro'
+                    with closing(sqlite3.connect(uri, uri=True, timeout=2)) as connection:
+                        ready = connection.execute('SELECT 1 FROM app WHERE id = 1').fetchone() is not None
+            except (sqlite3.Error, *self.server.cloud_errors):
+                ready = False
+        revision = os.getenv('SOURCE_COMMIT', '')
+        if not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', revision):
+            revision = None
+        return self.reply(200 if ready else 503, json.dumps({
+            'status': 'ok' if ready else 'unavailable', 'revision': revision
+        }).encode())
+
     def do_GET(self):
+        if self.path in ('/health/live', '/health/ready'):
+            return self.health(check_database=self.path == '/health/ready')
         if self.path in ASSETS:
             filename, mime = ASSETS[self.path]
             self.reply(200, (ROOT / filename).read_bytes(), mime)
