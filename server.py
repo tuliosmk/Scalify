@@ -239,11 +239,13 @@ def assign(row, account_id, name):
         row.pop('confirmation', None)
 
 
-def edit_assignments(state, user, data):
+def edit_assignments(state, user, data, today):
     rows = {row['id']: row for row in state['rows']}
     row = rows.get(data.get('id'))
     if not row or assignment_version(row) != data.get('version'):
         raise Problem('A atribuição mudou. Atualize a página e tente novamente.', 409)
+    if row['date'] < today:
+        raise Problem('Só é possível editar atribuições de hoje ou de datas futuras.', 409)
     other_id = data.get('swap_id')
     if other_id:
         other = rows.get(other_id)
@@ -256,9 +258,11 @@ def edit_assignments(state, user, data):
         if not target:
             raise Problem('Selecione uma conta ativa.')
         changes = [(row, target['id'], target['name'])]
-    active_accounts = {u['id'] for u in state['users'] if u['active']}
-    if any(account_id not in active_accounts for _, account_id, _ in changes):
-        raise Problem('A troca requer contas ativas.')
+    active_accounts = {u['id']: u for u in state['users'] if u['active']}
+    for assignment, account_id, _ in changes:
+        candidate = active_accounts.get(account_id)
+        if not candidate or normalize(assignment['role']) not in {normalize(skill) for skill in candidate.get('skills', [])}:
+            raise Problem('Cada voluntário precisa estar ativo e ter a habilidade exigida pela função que vai assumir.', 409)
     changed_ids = {r['id'] for r, _, _ in changes}
     occupied = {(r['date'], normalize(r['event']), normalize(r['role']), r['owner'])
                 for r in rows.values() if r['id'] not in changed_ids}
@@ -348,7 +352,7 @@ def action(path, data, state, token):
     today = datetime.now(ZoneInfo('America/Sao_Paulo')).date().isoformat()
     if path == 'state':
         return dict(user=public(user), rows=rows, requests=requests, today=today,
-                    assignment_accounts=[{'id': u['id'], 'name': u['name']} for u in users if u['active']]
+                    assignment_accounts=[{'id': u['id'], 'name': u['name'], 'skills': u.get('skills', [])} for u in users if u['active']]
                     if admin or supervisor else [],
                     users=[public(u) | {'email': u.get('email', '')} for u in users if admin or (supervisor and (u['id'] == user['id'] or u['role'] == 'volunteer'))] if admin or supervisor else [],
                     can_bootstrap_owner=can_bootstrap_owner,
@@ -366,7 +370,7 @@ def action(path, data, state, token):
     if path == 'edit_assignment':
         if not (admin or supervisor):
             raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
-        edit_assignments(state, user, data)
+        edit_assignments(state, user, data, today)
     elif path == 'confirm_assignment':
         row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
         if not row:

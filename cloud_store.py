@@ -8,6 +8,18 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 
+ASSIGNMENT_METADATA = ('assignment_version', 'confirmation', 'manual_source')
+
+
+def store_assignment_metadata(state, rows):
+    metadata = {}
+    for row in rows:
+        entry = {key: row[key] for key in ASSIGNMENT_METADATA if key in row}
+        if entry:
+            metadata[row['id']] = entry
+    state['assignment_metadata'] = metadata
+
+
 class CloudStore:
     def __init__(self, dsn):
         self.dsn = dsn
@@ -37,6 +49,7 @@ class CloudStore:
                     raise ValueError("Escolha o banco da instalação real, sem o modo demonstração.")
                 state.update(sessions={}, drafts={})
             rows = state.pop('rows')
+            store_assignment_metadata(state, rows)
             db.execute("insert into verbo_janga.estado (id, dados) values (1, %s)", (Jsonb(state),))
             self.save_rows(db, rows, [])
 
@@ -51,10 +64,14 @@ class CloudStore:
             ).fetchall()
             keys = ('id', 'date', 'event', 'role', 'name', 'owner')
             rows = [dict(zip(keys, record)) for record in records]
-            state['rows'] = [dict(row) for row in rows]
+            metadata = state.pop('assignment_metadata', {})
+            state['rows'] = [dict(row, **metadata.get(row['id'], {})) for row in rows]
             result = operation(state)
             if writable:
-                self.save_rows(db, state.pop('rows'), rows)
+                updated = state.pop('rows')
+                store_assignment_metadata(state, updated)
+                row_columns = [{key: row[key] for key in keys} for row in updated]
+                self.save_rows(db, row_columns, rows)
                 db.execute("update verbo_janga.estado set dados = %s where id = 1", (Jsonb(state),))
             return result
 

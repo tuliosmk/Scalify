@@ -153,7 +153,7 @@ function schedule(admin, canManage) {
               <span class="pill ${row.confirmation ? 'pill--approved' : 'pill--open'}">
                 ${row.confirmation ? 'Confirmado' : 'Pendente'}</span>
               ${mine && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar minha escala</button>` : ''}
-              ${canManage ? `<button data-edit-assignment="${escape(row.id)}">Editar atribuição</button>` : ''}
+              ${canManage && row.date >= state.today ? `<button data-edit-assignment="${escape(row.id)}">Editar atribuição</button>` : ''}
             </span></li>`;
           }).join('')}</ul></article>`;
       });
@@ -187,20 +187,26 @@ function schedule(admin, canManage) {
     const panel = document.createElement('section');
     panel.id = 'assignment-editor';
     panel.className = 'card panel stack';
+    const accounts = new Map(state.assignment_accounts.map(account => [account.id, account]));
+    const qualified = (id, role) => accounts.get(id)?.skills.some(skill => normalize(skill) === normalize(role));
+    const replacements = state.assignment_accounts.filter(account => account.id !== row.owner && qualified(account.id, row.role));
     const alternatives = rows.filter(item => item.id !== row.id && item.owner && item.date === row.date &&
-      item.event === row.event && item.owner !== row.owner);
+      item.event === row.event && item.owner !== row.owner &&
+      qualified(item.owner, row.role) && qualified(row.owner, item.role));
+    const hasCandidates = replacements.length || alternatives.length;
     panel.innerHTML = `<h2 tabindex="-1">Editar atribuição</h2>
       <p>${day(row.date)} · ${escape(row.event)} · ${escape(row.role)} · ${escape(row.name)}</p>
       <form id="assignment-edit-form">
         <label>Pessoa que vai assumir<select name="target" required>
           <option value="">Selecione</option>
-          ${state.assignment_accounts.filter(account => account.id !== row.owner).map(account =>
+          ${replacements.map(account =>
             `<option value="account:${escape(account.id)}">Substituir por ${escape(account.name)}</option>`).join('')}
           ${row.owner ? alternatives.map(item =>
             `<option value="assignment:${escape(item.id)}">Trocar com ${escape(item.name)} · ${escape(item.role)}</option>`).join('') : ''}
         </select></label>
-        <p class="meta">As atribuições alteradas ficam pendentes de confirmação.</p>
-        <div class="actions"><button class="primary">Salvar alteração</button>
+        <p class="meta">${hasCandidates ? 'As atribuições alteradas ficam pendentes de confirmação.' :
+          'Nenhum voluntário ativo com a habilidade exigida está disponível para esta alteração.'}</p>
+        <div class="actions"><button class="primary" ${hasCandidates ? '' : 'disabled'}>Salvar alteração</button>
           <button type="button" id="cancel-assignment-edit">Cancelar</button></div>
         <p class="form-error status error" role="alert"></p>
       </form>`;
