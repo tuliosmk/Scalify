@@ -717,7 +717,11 @@ function settings(admin) {
      <form id="transfer-owner"><label>Conta ativa<select name="id" required><option value="">Selecione</option>
      ${eligible.map(u => `<option value="${u.id}">${escape(u.name)} · ${escape(u.login)}</option>`).join('')}</select></label>
      <div><button>Transferir titularidade</button></div><p class="form-error status error" role="alert"></p></form></section>` : '') 
-  const people = [...state.users, ...(state.pending_people || [])];
+  const collator = new Intl.Collator('pt-BR', {sensitivity:'base', numeric:true});
+  const people = [...state.users, ...(state.pending_people || [])].sort((a,b) =>
+    collator.compare(a.name,b.name) || collator.compare(a.login || '',b.login || ''));
+  const pageSize = 10;
+  let peoplePage = 1;
   const isPending = person => !person.login;
   const accessStatus = person => isPending(person) ? 'Sem acesso' : person.active ? 'Ativo' : 'Inativo';
   const allowEdit = person => isPending(person) || owner || person.id === state.user.id ||
@@ -731,7 +735,7 @@ function settings(admin) {
         <label>Habilidade<select id="person-skill"><option value="">Todas</option>${state.skills.map(skill => `<option>${escape(skill)}</option>`).join('')}</select></label>
       </div>
       ${admin ? '<div><button id="add-account">Criar conta avulsa</button></div>' : ''}
-      <div id="people-list"></div>
+      <div id="people-list"></div><div id="people-pages"></div>
     </section>
     <section class="card panel stack" id="person-card" hidden></section>
     ${admin ? '<section class="card panel stack"><h2>Vínculos de importação</h2><div id="import-links"></div></section>' : ''}`;
@@ -742,12 +746,30 @@ function settings(admin) {
     const skill = $('#person-skill').value;
     const filtered = people.filter(person => normalize(person.name).includes(search) &&
       (!status || accessStatus(person) === status) && (!skill || (person.skills || []).includes(skill)));
-    $('#people-list').innerHTML = filtered.map(person => `<div class="offer">
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    peoplePage = Math.min(peoplePage, totalPages);
+    const start = (peoplePage - 1) * pageSize;
+    $('#people-list').innerHTML = filtered.slice(start, start + pageSize).map(person => `<div class="offer">
       <div><b>${escape(person.name)}</b><div class="meta">${accessStatus(person)}
       ${isPending(person) ? ' · Vínculo pendente' + (person.reviewed ? '' : ' · Cadastro a completar') +
         (person.requested ? ' · Acesso solicitado' : '') : ' · ' + roleNames[person.role]}</div></div>
       <button type="button" data-person="${escape(person.id)}">Abrir ficha</button>
     </div>`).join('') || '<p class="meta">Nenhuma pessoa encontrada.</p>';
+    const pagination = $('#people-pages');
+    pagination.innerHTML = totalPages > 1 ? `<div class="actions" role="group" aria-label="Paginação de pessoas">
+      <button type="button" data-page-step="-1" ${peoplePage === 1 ? 'disabled' : ''}>Anterior</button>
+      <span class="meta" role="status">Página ${peoplePage} de ${totalPages} · ${filtered.length} pessoas</span>
+      <button type="button" data-page-step="1" ${peoplePage === totalPages ? 'disabled' : ''}>Próxima</button>
+    </div>` : '';
+    pagination.querySelectorAll('[data-page-step]').forEach(button => {
+      button.onclick = () => {
+        const step = Number(button.dataset.pageStep);
+        peoplePage += step;
+        listPeople();
+        (pagination.querySelector(`[data-page-step="${step}"]:not(:disabled)`) ||
+          pagination.querySelector('[data-page-step]:not(:disabled)'))?.focus();
+      };
+    });
     $('#people-list').querySelectorAll('[data-person]').forEach(button => {
       button.onclick = () => showPerson(button.dataset.person, 'Dados', true);
     });
@@ -860,7 +882,10 @@ function settings(admin) {
     await refresh('Titularidade transferida.');
   });
   if ($('#add-account')) $('#add-account').onclick = () => accountForm();
-  for (const field of ['person-search','person-status','person-skill']) $('#'+field).oninput = listPeople;
+  for (const field of ['person-search','person-status','person-skill']) $('#'+field).oninput = () => {
+    peoplePage = 1;
+    listPeople();
+  };
   listPeople();
   if (admin) {
     const links = $('#import-links');
