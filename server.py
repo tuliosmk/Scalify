@@ -848,6 +848,7 @@ class Handler(BaseHTTPRequestHandler):
                 revision = os.getenv('SOURCE_COMMIT', '')
                 if re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', revision):
                     body = body.replace(b'src="app.js"', f'src="app.js?v={revision}"'.encode())
+                    body = body.replace(b'href="style.css"', f'href="style.css?v={revision}"'.encode())
             self.reply(200, body, mime)
         elif match := re.fullmatch(r'/api/avatar/([a-f0-9]+)', path):
             self.api('avatar', {'id': match[1]})
