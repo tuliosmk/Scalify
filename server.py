@@ -23,7 +23,8 @@ import avatar_store
 ROOT = Path(__file__).resolve().parent
 COOKIE = 'vj_session'
 ROLES = ('Redação', 'Foto', 'Vídeo', 'Vídeo Reels', 'Vídeo TV', 'Designer', 'Supervisão')
-ASSETS = {'/': ('index.html', 'text/html'), '/style.css': ('style.css', 'text/css'),
+ASSETS = {'/scalify-icone-01.svg': ('scalify-icone-01.svg', 'image/svg+xml'),
+          '/': ('index.html', 'text/html'), '/style.css': ('style.css', 'text/css'),
           '/app.js': ('app.js', 'text/javascript')}
 
 
@@ -883,6 +884,7 @@ class Handler(BaseHTTPRequestHandler):
                 if re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', revision):
                     body = body.replace(b'src="app.js"', f'src="app.js?v={revision}"'.encode())
                     body = body.replace(b'href="style.css"', f'href="style.css?v={revision}"'.encode())
+                    body = body.replace(b'/scalify-icone-01.svg"', f'/scalify-icone-01.svg?v={revision}"'.encode())
             self.reply(200, body, mime)
         elif match := re.fullmatch(r'/api/avatar/([a-f0-9]+)', path):
             self.api('avatar', {'id': match[1]})

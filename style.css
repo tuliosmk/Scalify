@@ -132,3 +132,5 @@ body{font-size:16px;line-height:1.5;min-height:100dvh}main{padding-bottom:42px}.
 [data-theme="dark"] #toast-dismiss:hover{background:var(--hover-surface)}
 @media(prefers-reduced-motion:reduce){.brand button,#nav button{transition:none}}
 @media(max-width:600px){.brand{flex-wrap:wrap}.brand-actions button,#nav button{min-height:44px}.brand .version-link{min-height:34px}}
+
+.identity .scalify-mark{display:block;flex:none;object-fit:contain}
