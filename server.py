@@ -334,6 +334,37 @@ def assign(row, account_id, name):
         row.pop('confirmation', None)
 
 
+def direct_review_issue(item, rows, today):
+    command = item['command']
+    pairs = [('id', 'version'), ('swap_id', 'swap_version')] if command.get('swap_id') else [('id', 'version')]
+    for id_key, version_key in pairs:
+        row = rows.get(command.get(id_key))
+        if not row:
+            return 'Uma atribuição foi removida da escala.'
+        if row.get('cancelled'):
+            return 'Uma atividade foi cancelada.'
+        if row['date'] < today:
+            return 'A data de uma atribuição já passou.'
+        if assignment_version(row) != command.get(version_key):
+            return 'Uma atribuição foi alterada depois do pedido.'
+    return None
+
+
+def visible_direct_reviews(state, user, admin, today):
+    rows = {row['id']: row for row in state['rows']}
+    result = []
+    for item in state.get('direct_reviews', []):
+        if not admin and item['requester'] != user['id']:
+            continue
+        entry = {key: value for key, value in item.items() if key != 'command'}
+        if item['status'] == 'pending':
+            reason = direct_review_issue(item, rows, today)
+            if reason:
+                entry.update(status='outdated', reason=reason)
+        result.append(entry)
+    return result
+
+
 def edit_assignments(state, user, data, today, approver=None):
     rows = {row['id']: row for row in state['rows']}
     row = rows.get(data.get('id'))
@@ -505,9 +536,7 @@ def action(path, data, state, token):
         return dict(user=public(user), rows=rows, requests=requests, today=today,
                     avatars={u['id']: u['avatar'] for u in users if u['active'] and u.get('avatar')},
                     avatars_enabled=bool(avatar_store.credentials()[1]), releases=release_notes(), seen_release=user.get('seen_release'),
-                    direct_reviews=[{key:value for key,value in item.items() if key != 'command'}
-                                    for item in state.get('direct_reviews', [])
-                                    if admin or item['requester'] == user['id']],
+                    direct_reviews=visible_direct_reviews(state, user, admin, today),
                     assignment_accounts=[{'id': u['id'], 'name': u['name'], 'skills': u.get('skills', [])} for u in users if u['active']]
                     if admin or supervisor else [],
                     users=[public(u) | {'email': u.get('email', '')} for u in users if admin or (supervisor and (u['id'] == user['id'] or u['role'] == 'volunteer'))] if admin or supervisor else [],
@@ -565,6 +594,10 @@ def action(path, data, state, token):
         decision = data.get('decision')
         if decision not in ('approved', 'rejected'):
             raise Problem('Selecione uma decisão válida.')
+        reason = direct_review_issue(item, {row['id']: row for row in rows}, today)
+        if reason:
+            item.update(status='outdated', reason=reason)
+            return {'status': 'outdated'}, None
         if decision == 'approved':
             requester = next((u for u in users if u['id'] == item['requester'] and u['active']
                               and u['role'] in ADMIN_ROLES | {'supervisor'}), None)
@@ -572,6 +605,7 @@ def action(path, data, state, token):
                 raise Problem('O solicitante não possui mais acesso administrativo.', 409)
             edit_assignments(state, requester, item['command'], today, approver=user['id'])
         item.update(status=decision, decided_by=user['id'], decided_at=now)
+        return {'status': decision}, None
     elif path in ('cancel_assignment', 'restore_assignment'):
         if not (admin or supervisor):
             raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)

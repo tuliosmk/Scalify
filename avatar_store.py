@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 
 
 MAX_AVATAR_BYTES = 512_000
+MAX_INPUT_BYTES = 2_000_000
 
 
 class AvatarStorageError(RuntimeError):
@@ -50,10 +51,15 @@ def object_path(name):
 def prepare_image(encoded):
     from PIL import Image, ImageOps, UnidentifiedImageError
 
-    if not isinstance(encoded, str) or len(encoded) > 5_400_000:
-        raise ValueError('Selecione uma imagem de até 4 MB.')
+    if not isinstance(encoded, str) or len(encoded) > 4 * ((MAX_INPUT_BYTES + 2) // 3):
+        raise ValueError('Selecione uma imagem de até 2 MB.')
     try:
         content = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise ValueError('Use uma imagem JPG, PNG ou WebP válida.') from None
+    if len(content) > MAX_INPUT_BYTES:
+        raise ValueError('Selecione uma imagem de até 2 MB.')
+    try:
         with Image.open(io.BytesIO(content), formats=['JPEG', 'PNG', 'WEBP']) as source:
             if source.width * source.height > 20_000_000:
                 raise ValueError

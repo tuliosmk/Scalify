@@ -90,8 +90,8 @@ function profileView() {
     field.value = '';
     const error = $('#avatar-form .form-error');
     error.textContent = '';
-    if (file.size > 4_000_000) {
-      error.textContent = 'Selecione uma imagem de até 4 MB.';
+    if (file.size > 2_000_000) {
+      error.textContent = 'Selecione uma imagem de até 2 MB.';
       return;
     }
     if (file.type && !['image/jpeg','image/png','image/webp'].includes(file.type)) {
@@ -319,20 +319,22 @@ function schedule(admin, canManage) {
     </section><div id="direct-reviews"></div><div id="calendar"></div>`;
   const reviews = state.direct_reviews || [];
   if (reviews.length) {
-    const labels = {pending:'Aguardando aprovação', approved:'Aprovado', rejected:'Recusado'};
+    const labels = {pending:'Aguardando aprovação', approved:'Aprovado', rejected:'Recusado', outdated:'Desatualizado'};
     $('#direct-reviews').innerHTML = `<details class="panel card stack" ${reviews.some(item => item.status === 'pending') ? 'open' : ''}>
       <summary><strong>Pedidos de alteração na escala</strong></summary>
       ${[...reviews].reverse().map(item => `<article class="direct-review"><b>${labels[item.status]} · ${escape(item.requested_by)}</b>
         ${item.changes.map(change => `<div>${day(change.date)} · ${escape(change.event)} · ${escape(change.role)}:
           ${escape(change.before)} → ${escape(change.after)}</div>`).join('')}
+        ${item.reason ? `<p class="meta">${escape(item.reason)}</p>` : ''}
         ${admin && item.status === 'pending' && item.requester !== state.user.id ? `<div class="actions">
           <button class="primary" data-review="approved" data-review-id="${escape(item.id)}">Aprovar</button>
           <button data-review="rejected" data-review-id="${escape(item.id)}">Recusar</button></div>` : ''}
         <p class="form-error status error" role="alert"></p></article>`).join('')}</details>`;
     $('#direct-reviews').querySelectorAll('[data-review]').forEach(button => {
       button.onclick = () => run(button, async () => {
-        await api('review_direct_change', {id:button.dataset.reviewId, decision:button.dataset.review});
-        await reloadCalendar(button.dataset.review === 'approved' ? 'Alteração aprovada.' : 'Pedido recusado.');
+        const result = await api('review_direct_change', {id:button.dataset.reviewId, decision:button.dataset.review});
+        await reloadCalendar(result.status === 'outdated' ? 'Pedido desatualizado. A escala foi preservada.' :
+          result.status === 'approved' ? 'Alteração aprovada.' : 'Pedido recusado.');
       }, button.closest('article').querySelector('.form-error'));
     });
   }
