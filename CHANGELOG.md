@@ -1,5 +1,9 @@
 # Histórico do Scalify
 
+## 0.3.6
+
+- Decoração sazonal em dezembro de 2026, com neve suave e um boneco de neve em Escalas.
+
 ## 0.3.5
 
 - Changelog com resumo na primeira entrada e histórico completo sob demanda. A Central e o changelog rolam por dentro no celular e preservam a posição de Escalas.

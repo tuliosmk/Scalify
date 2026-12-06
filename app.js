@@ -349,7 +349,10 @@ function schedule(admin, canManage) {
   const rows = [...state.rows].sort((a,b) => a.date.localeCompare(b.date));
   const months = [...new Set(rows.map(row => row.date.slice(0,7)))];
   const events = [...new Set(rows.map(row => row.event))];
-  screen.innerHTML = hero('Escala da Mídia','Consulte os cultos, turnos e funções por mês.') + `
+  screen.innerHTML = `<div class="schedule-heading">
+    ${hero('Escala da Mídia','Consulte os cultos, turnos e funções por mês.')}
+    <span class="season-snowman" aria-hidden="true"><i></i></span>
+  </div>` + `
     <section class="tools" aria-label="Filtros da escala">
       <label>Buscar<input type="search" id="search" placeholder="Pessoa, função ou culto"></label>
       <label>Mês<select id="month"><option value="">Todos os meses</option>${months.map(m=>`<option value="${m}">${month(m)}</option>`).join('')}</select></label>
@@ -1115,5 +1118,12 @@ $('#notifications-push').onclick = event => run(event.currentTarget, async () =>
 setInterval(() => {
   if (!document.hidden) fetchNotifications().catch(() => {});
 }, 30000);
+
+const seasonalMonth = new Intl.DateTimeFormat('en-CA', {
+  timeZone:'America/Sao_Paulo', year:'numeric', month:'2-digit'
+}).formatToParts(new Date());
+const december2026 = seasonalMonth.some(part => part.type === 'year' && part.value === '2026') &&
+  seasonalMonth.some(part => part.type === 'month' && part.value === '12');
+document.documentElement.classList.toggle('season-snow', december2026);
 
 refresh().catch(error => notice(error.message, true));
