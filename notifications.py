@@ -15,7 +15,7 @@ TZ = ZoneInfo('America/Sao_Paulo')
 REGULAR = {'Quinta Noite': '20:00', 'Domingo Manhã': '10:00',
            'Domingo Tarde': '17:00', 'Domingo Noite': '19:30'}
 PUSH_HOSTS = {'fcm.googleapis.com', 'updates.push.services.mozilla.com', 'web.push.apple.com'}
-EVENT_ACTIONS = {'publish', 'approve', 'edit_assignment', 'review_direct_change', 'restore_assignment', 'cancel_assignment'}
+EVENT_ACTIONS = {'publish', 'approve', 'edit_assignment', 'review_direct_change', 'restore_assignment', 'cancel_assignment', 'cancel_event'}
 
 
 def endpoint(value):
@@ -70,7 +70,7 @@ def after_action(path, data, state, token, action):
             continue
         version = current[1] or row['id']
         key = row['id'] + ':' + version
-        if path == 'cancel_assignment':
+        if path in ('cancel_assignment', 'cancel_event'):
             emit(state, current[0], 'cancel:' + key, 'Atividade cancelada',
                  'Sua atribuição foi cancelada. Confira a escala atualizada.', row, now)
             continue

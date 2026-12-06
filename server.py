@@ -672,6 +672,20 @@ def action(path, data, state, token):
             edit_assignments(state, requester, item['command'], today, approver=user['id'])
         item.update(status=decision, decided_by=user['id'], decided_at=now)
         return {'status': decision}, None
+    elif path == 'cancel_event':
+        if not (admin or supervisor):
+            raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
+        anchor = next((row for row in rows if row['id'] == data.get('id')), None)
+        if not anchor or anchor['date'] < today:
+            raise Problem('Selecione um evento de hoje ou de uma data futura.', 409)
+        active_rows = [row for row in rows if row['date'] == anchor['date']
+                       and row['event'] == anchor['event'] and not row.get('cancelled')]
+        expected = {row['id']: assignment_version(row) for row in active_rows}
+        if not active_rows or data.get('versions') != expected:
+            raise Problem('O evento mudou. Atualize a página e confira as atribuições.', 409)
+        for row in active_rows:
+            change_activity_status(state, user, {'id': row['id'], 'version': expected[row['id']]}, today, True)
+        return {'cancelled': len(active_rows)}, None
     elif path in ('cancel_assignment', 'restore_assignment'):
         if not (admin or supervisor):
             raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)

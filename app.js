@@ -525,7 +525,8 @@ function schedule(admin, canManage) {
             <div class="schedule-actions-menu">
               ${activeCount ? `<button type="button" data-schedule-action="swap" data-card="${escape(group[0].id)}">Trocar voluntários</button>
               <button type="button" data-schedule-action="replace" data-card="${escape(group[0].id)}">Substituir voluntário</button>
-              <button type="button" data-schedule-action="cancel" data-card="${escape(group[0].id)}">Cancelar atividade</button>` : ''}
+              <button type="button" data-schedule-action="cancel" data-card="${escape(group[0].id)}">Cancelar atividade</button>
+              <button type="button" data-schedule-action="cancel-event" data-card="${escape(group[0].id)}">Cancelar evento completo</button>` : ''}
               ${cancelledCount ? `<button type="button" data-schedule-action="restore" data-card="${escape(group[0].id)}">Atividades canceladas (${cancelledCount})</button>` : ''}
             </div></details>` : ''}</header><ul>
           ${visibleRows.map(row => {
@@ -559,7 +560,8 @@ function schedule(admin, canManage) {
         const row = rows.find(item => item.id === button.dataset.card);
         const action = button.dataset.scheduleAction;
         const opener = menu.querySelector('summary');
-        if (action === 'cancel' || action === 'restore') openActivityStatus(row, action === 'restore', opener);
+        if (action === 'cancel-event') openEventCancellation(row, opener);
+        else if (action === 'cancel' || action === 'restore') openActivityStatus(row, action === 'restore', opener);
         else openAssignmentEditor(row, action === 'swap', opener);
       };
     });
@@ -654,6 +656,33 @@ function schedule(admin, canManage) {
     updateCandidates();
     panel.showModal();
   }
+  function openEventCancellation(cardRow, opener) {
+    const assignments = rows.filter(row => row.date === cardRow.date &&
+      row.event === cardRow.event && !row.cancelled);
+    const versions = Object.fromEntries(assignments.map(row => [row.id, assignmentVersion(row)]));
+    const dialog = document.createElement('dialog');
+    dialog.className = 'assignment-dialog';
+    dialog.setAttribute('aria-labelledby', 'cancel-event-title');
+    dialog.innerHTML = `<form id="cancel-event">
+      <h2 id="cancel-event-title">Cancelar evento completo</h2>
+      <p><strong>${escape(cardRow.event)}</strong> · ${day(cardRow.date)}</p>
+      <p>O Scalify vai cancelar todas as atribuições ativas deste evento.</p>
+      <ul>${assignments.map(row => `<li>${escape(row.role)} · ${escape(row.name)}</li>`).join('')}</ul>
+      <div class="actions"><button type="button" data-back autofocus>Voltar</button>
+        <button type="submit" class="danger">Cancelar evento</button></div>
+      <p class="form-error status error" role="alert"></p>
+    </form>`;
+    dialog.addEventListener('close', () => { dialog.remove(); opener?.focus(); }, {once:true});
+    dialog.querySelector('[data-back]').onclick = () => dialog.close();
+    document.body.append(dialog);
+    bind('cancel-event', async () => {
+      const {cancelled} = await api('cancel_event', {id:cardRow.id, versions});
+      dialog.close();
+      await reloadCalendar('Evento cancelado. Total de atribuições canceladas: ' + cancelled + '.');
+    });
+    openScrollableDialog(dialog);
+  }
+
   function openActivityStatus(cardRow, restore, opener) {
     const activities = rows.filter(row => row.date === cardRow.date && row.event === cardRow.event &&
       Boolean(row.cancelled) === restore);

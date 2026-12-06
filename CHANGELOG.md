@@ -1,5 +1,10 @@
 # Histórico do Scalify
 
+## 0.3.15
+
+- Admins e supervisores podem cancelar todas as atribuições ativas do card de um evento em uma única ação.
+- A confirmação lista a data, o evento e as atribuições afetadas. Os demais eventos permanecem disponíveis.
+
 ## 0.3.14
 
 - Um aviso antigo de escala explica quando a atribuição foi alterada ou cancelada e evita destacar a função de outra pessoa.
