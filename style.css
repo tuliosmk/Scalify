@@ -163,3 +163,20 @@ body{font-size:16px;line-height:1.5;min-height:100dvh}main{padding-bottom:42px}.
 .notification-item p{margin:4px 0 8px}
 .notification-item button{margin:0 5px 4px 0}
 .notification-dot{display:inline-block;width:8px;height:8px;margin-inline-start:8px;vertical-align:middle;border-radius:50%;background:var(--a)}
+
+/* No celular, só o corpo do painel responde ao gesto de rolagem. */
+.dialog-scroll-lock{overflow:hidden;overscroll-behavior:none}
+.dialog-scroll-lock body{position:fixed;inset-inline:0;top:var(--dialog-scroll-top);overflow:hidden}
+.scroll-dialog[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px;overflow:hidden;overscroll-behavior:contain}
+#notifications-dialog[open]{grid-template-rows:auto auto minmax(0,1fr) auto;overflow:hidden;max-height:min(620px,calc(100dvh - 86px))}
+.scroll-dialog::backdrop{background:#14282399}
+.scroll-dialog :is(h2,h3){margin:0}
+.dialog-scroll-body{min-height:0;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-gutter:stable;padding-inline-end:4px}
+.dialog-scroll-body:focus-visible{outline:2px solid var(--a);outline-offset:-2px}
+.release-dialog .dialog-scroll-body section + section{margin-top:14px}
+.scroll-dialog footer :is(.status,.meta):empty{display:none}
+.notification-actions{margin:0}
+@media(max-width:600px){
+  .release-dialog.scroll-dialog[open],#notifications-dialog[open]{inset:auto 0 0;width:100%;max-width:none;max-height:85dvh;margin:0;border-radius:16px 16px 0 0;padding:14px 14px calc(14px + env(safe-area-inset-bottom))}
+  .scroll-dialog button{min-height:44px}
+}

@@ -45,6 +45,21 @@ document.addEventListener('error', event => {
   if (event.target.matches?.('.avatar img')) event.target.remove();
 }, true);
 
+function openScrollableDialog(dialog) {
+  const root = document.documentElement;
+  if (!root.classList.contains('dialog-scroll-lock')) {
+    const top = window.scrollY;
+    root.style.setProperty('--dialog-scroll-top', `-${top}px`);
+    root.classList.add('dialog-scroll-lock');
+    dialog.addEventListener('close', () => {
+      root.classList.remove('dialog-scroll-lock');
+      root.style.removeProperty('--dialog-scroll-top');
+      window.scrollTo({top, behavior:'instant'});
+    }, {once:true});
+  }
+  dialog.showModal();
+}
+
 function releaseDialog(unseen) {
   const releases = state.releases || [];
   if (!releases.length || document.querySelector('.release-dialog')) return;
@@ -52,15 +67,30 @@ function releaseDialog(unseen) {
   const entries = unseen && last >= 0 ? releases.slice(0,last) : releases;
   if (!entries.length) return;
   const dialog = document.createElement('dialog');
-  dialog.className = 'assignment-dialog release-dialog';
+  dialog.className = 'assignment-dialog release-dialog scroll-dialog';
   dialog.setAttribute('aria-labelledby', 'release-title');
-  dialog.innerHTML = `<h2 id="release-title">${unseen ? 'O que há de novo' : 'Histórico de versões'}</h2>
-    ${entries.map(entry => `<section><h3>v${escape(entry.version)}</h3><ul>${entry.notes.map(note =>
-    `<li>${escape(note)}</li>`).join('')}</ul></section>`).join('')}
-    <p class="status error" role="alert"></p><button type="button" class="primary">${unseen ? 'Continuar' : 'Fechar'}</button>`;
+  const renderEntries = (items, limit) => items.map(entry =>
+    `<section><h3>v${escape(entry.version)}</h3><ul>${entry.notes.slice(0,limit).map(note =>
+      `<li>${escape(note)}</li>`).join('')}</ul></section>`).join('');
+  const summary = unseen && (entries.length > 1 || entries[0].notes.length > 3 || releases.length > 1);
+  dialog.innerHTML = `<header><h2 id="release-title">${unseen ? 'O que há de novo' : 'Histórico de versões'}</h2></header>
+    <div class="dialog-scroll-body" tabindex="0" role="region" aria-label="Notas da versão">${renderEntries(unseen ? entries.slice(0,1) : entries, unseen ? 3 : Infinity)}</div>
+    <footer><p class="status error" role="alert"></p><div class="actions">
+      ${summary ? '<button type="button" data-release-history>Ver todas as novidades</button>' : ''}
+      <button type="button" class="primary" autofocus>${unseen ? 'Continuar' : 'Fechar'}</button>
+    </div></footer>`;
   dialog.onclose = () => dialog.remove();
   if (unseen) dialog.oncancel = event => event.preventDefault();
-  dialog.querySelector('button').onclick = event => run(event.currentTarget, async () => {
+  const more = dialog.querySelector('[data-release-history]');
+  if (more) more.onclick = () => {
+    const body = dialog.querySelector('.dialog-scroll-body');
+    body.innerHTML = renderEntries(releases, Infinity);
+    dialog.querySelector('#release-title').textContent = 'Histórico de versões';
+    body.scrollTop = 0;
+    body.focus({preventScroll:true});
+    more.remove();
+  };
+  dialog.querySelector('.primary').onclick = event => run(event.currentTarget, async () => {
     if (unseen) {
       await api('see_release', {version:releases[0].version});
       state.seen_release = releases[0].version;
@@ -68,7 +98,7 @@ function releaseDialog(unseen) {
     dialog.close();
   }, dialog.querySelector('[role="alert"]'));
   document.body.append(dialog);
-  dialog.showModal();
+  openScrollableDialog(dialog);
 }
 
 function profileView() {
@@ -258,8 +288,9 @@ async function refresh(message) {
   if (state.user && new URLSearchParams(location.search).has('notificacoes')) {
     history.replaceState(null, '', location.pathname);
     $('#notifications-bell').click();
+  } else if (state.user && !$('#notifications-dialog').open && state.releases?.[0]?.version !== state.seen_release) {
+    releaseDialog(true);
   }
-  if (state.user && state.releases?.[0]?.version !== state.seen_release) releaseDialog(true);
 }
 
 function render() {
@@ -988,12 +1019,19 @@ function showNotifications() {
   $('#notifications-all').setAttribute('aria-pressed', String(!unreadOnly));
   $('#notifications-unread').setAttribute('aria-pressed', String(unreadOnly));
   $('#notifications-read').disabled = !(state.notifications || []).some(item => !item.read);
-  $('#notifications-items').innerHTML = items.map(item => `<article class="notification-item">
+  const list = $('#notifications-items');
+  const scrollTop = list.scrollTop;
+  const markup = items.map(item => `<article class="notification-item">
     <strong>${escape(item.title)}${item.read ? '' : '<span class="notification-dot" aria-label="Não lida"></span>'}</strong>
     <p class="meta">${escape(item.body)}</p>
     <button type="button" data-notice-id="${escape(item.id)}">Abrir escala</button>
     ${item.read ? '' : `<button type="button" data-read-id="${escape(item.id)}">Marcar como lida</button>`}
   </article>`).join('') || '<p class="meta">Nenhuma notificação nesta lista.</p>';
+  if (list.dataset.markup !== markup) {
+    list.innerHTML = markup;
+    list.dataset.markup = markup;
+    list.scrollTop = scrollTop;
+  }
   $('#notifications-push').textContent = localStorage.getItem('scalify.push.device')
     ? 'Desativar avisos no dispositivo' : 'Ativar avisos no dispositivo';
   updateNotificationCount();
@@ -1011,7 +1049,7 @@ async function fetchNotifications() {
 
 $('#notifications-bell').onclick = () => {
   showNotifications();
-  notificationDialog.showModal();
+  openScrollableDialog(notificationDialog);
   fetchNotifications().catch(error => { $('#notifications-status').textContent = error.message; });
   const device = localStorage.getItem('scalify.push.device');
   const account = state.user.id;

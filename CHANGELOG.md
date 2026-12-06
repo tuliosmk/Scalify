@@ -1,5 +1,9 @@
 # Histórico do Scalify
 
+## 0.3.5
+
+- Changelog com resumo na primeira entrada e histórico completo sob demanda. A Central e o changelog rolam por dentro no celular e preservam a posição de Escalas.
+
 ## 0.3.4
 
 - Central de notificações no cabeçalho, com avisos de escala publicada, troca aprovada, confirmação e lembrete.
