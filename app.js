@@ -29,6 +29,7 @@ function applyTheme() {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   $('#theme').setAttribute('aria-checked', String(dark));
   $('#theme-icon').textContent = dark ? '☾' : '☀';
+  $('#theme-label').textContent = dark ? 'Escuro' : 'Claro';
 }
 $('#theme').onclick = () => {
   themeOverride = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -416,7 +417,7 @@ function schedule(admin, canManage) {
               ${mine ? '<span class="assignment-label">Sua atribuição</span>' : ''}
               <span class="pill ${row.cancelled ? 'pill--outdated' : row.confirmation ? 'pill--approved' : 'pill--open'}">
                 ${row.cancelled ? 'Cancelada' : row.confirmation ? 'Confirmado' : 'Pendente'}</span>
-              ${mine && !row.cancelled && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
+              ${mine && row.date >= state.today && !row.cancelled && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
             </span></li>`;
           }).join('') || '<li><span></span><span class="meta">Nenhuma atividade ativa neste culto.</span></li>'}</ul></article>`;
       });

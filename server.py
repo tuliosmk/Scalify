@@ -207,9 +207,11 @@ def initialize(db, demo):
 
 def new_state(demo):
     if demo:
-        users = [account('Admin de teste', 'admin', 'teste1234', 'admin'),
-                 account('Rebeca Pimentel', 'rebeca', 'teste1234', 'volunteer'),
-                 account('Cassia Angela', 'cassia', 'teste1234', 'volunteer')]
+        from getpass import getpass
+        demo_password = os.environ.get('SCALIFY_DEMO_PASSWORD') or getpass('Senha das contas de demonstração: ')
+        users = [account('Admin de teste', 'admin', demo_password, 'admin'),
+                 account('Rebeca Pimentel', 'rebeca', demo_password, 'volunteer'),
+                 account('Cassia Angela', 'cassia', demo_password, 'volunteer')]
         source = json.loads((ROOT / 'sample.json').read_text(encoding='utf-8'))
         rows = validate([[r['date'], r['event'], r['role'], r['name']] for r in source], users)
         for row in rows:
@@ -650,6 +652,8 @@ def action(path, data, state, token):
             raise Problem('A atribuição mudou. Atualize a página e confira a escala.', 409)
         if row.get('cancelled'):
             raise Problem('Esta atividade foi cancelada.', 409)
+        if row['date'] < today:
+            raise Problem('A confirmação de escalas passadas foi encerrada.', 409)
         row.setdefault('confirmation', dict(
             account_id=user['id'], at=datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat()))
     elif path == 'change_person_link':

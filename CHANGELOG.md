@@ -1,5 +1,11 @@
 # Histórico do Scalify
 
+## 0.3.10
+
+- O seletor exibe Claro ou Escuro de acordo com o tema ativo.
+- A confirmação fica disponível para atribuições de hoje ou futuras. Atribuições passadas sem confirmação continuam pendentes no histórico.
+- Na primeira inicialização local em modo demonstração, a senha é informada no terminal ou pela variável SCALIFY_DEMO_PASSWORD.
+
 ## 0.3.9
 
 - Identifica a escala em cada aviso da Central com a data, o turno e a função.
