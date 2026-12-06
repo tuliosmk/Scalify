@@ -1,5 +1,10 @@
 # Histórico do Scalify
 
+## 0.3.8
+
+- Exibe a data e a hora de cada aviso na Central, no horário de São Paulo.
+- Envia um push de teste ao ativar os avisos do dispositivo e registra a aceitação pelo provedor.
+
 ## 0.3.7
 
 - Notifica os voluntários sobre cancelamento ou substituição de atribuições publicadas.

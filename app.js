@@ -1024,6 +1024,19 @@ function notificationSwap(item) {
   return matches.length === 1 ? matches[0].id : null;
 }
 
+const notificationClock = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+});
+
+function notificationTime(timestamp) {
+  if (!Number.isFinite(timestamp)) return '';
+  const date = new Date(timestamp * 1000);
+  if (!Number.isFinite(date.getTime())) return '';
+  const parts = Object.fromEntries(notificationClock.formatToParts(date).map(({type,value}) => [type,value]));
+  return `<time class="notification-time meta" datetime="${date.toISOString()}">${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}</time>`;
+}
+
 function showNotifications() {
   const items = (state.notifications || []).filter(item => !unreadOnly || !item.read);
   $('#notifications-all').setAttribute('aria-pressed', String(!unreadOnly));
@@ -1033,6 +1046,7 @@ function showNotifications() {
   const scrollTop = list.scrollTop;
   const markup = items.map(item => `<article class="notification-item">
     <strong>${escape(item.title)}${item.read ? '' : '<span class="notification-dot" aria-label="Não lida"></span>'}</strong>
+    ${notificationTime(item.at)}
     <p class="meta">${escape(item.body)}</p>
     <button type="button" data-notice-id="${escape(item.id)}">${notificationSwap(item) ? 'Ver troca' : item.title === 'Confirmação solicitada' ? 'Ver atribuição' : 'Abrir escala'}</button>
     ${item.read ? '' : `<button type="button" data-read-id="${escape(item.id)}">Marcar como lida</button>`}
@@ -1129,10 +1143,11 @@ $('#notifications-push').onclick = event => run(event.currentTarget, async () =>
     throw new Error('Avisos indisponíveis neste navegador. No iPhone, abra o Scalify pela Tela de Início.');
   // Safari exige que o pedido de permissão comece no clique.
   if (await Notification.requestPermission() !== 'granted')
-    throw new Error('O navegador precisa permitir notificações para este dispositivo.');
+    throw new Error('Notificações bloqueadas. Permita notificações para o Scalify nas configurações do Chrome e do Android.');
   const {key} = await api('push_config',{});
   const registration = await navigator.serviceWorker.getRegistration();
-  if (!registration?.active) throw new Error('Recarregue o Scalify para ativar avisos.');
+  if (!registration?.active)
+    throw new Error('O serviço de notificações ainda não está pronto. Feche e abra o Scalify e tente novamente.');
   const bytes = Uint8Array.from(atob(key.replace(/-/g,'+').replace(/_/g,'/') + '='.repeat((4-key.length%4)%4)), c => c.charCodeAt(0));
   let subscription = await registration.pushManager.getSubscription();
   if (subscription) {
@@ -1142,11 +1157,17 @@ $('#notifications-push').onclick = event => run(event.currentTarget, async () =>
       subscription = null;
     }
   }
-  subscription ||= await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
+  if (!subscription) {
+    try {
+      subscription = await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
+    } catch (error) {
+      throw new Error(`O Chrome não conseguiu registrar o push (${error.name}). Confira a conexão e as permissões de notificação.`);
+    }
+  }
   const {device} = await api('push_subscribe',subscription.toJSON());
   localStorage.setItem('scalify.push.device',device);
   showNotifications();
-  $('#notifications-status').textContent = 'Avisos ativados para esta conta neste dispositivo.';
+  $('#notifications-status').textContent = 'Avisos ativados. Enfileiramos um push de teste para este dispositivo.';
 }, $('#notifications-status'));
 setInterval(() => {
   if (!document.hidden) fetchNotifications().catch(() => {});

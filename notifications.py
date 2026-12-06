@@ -151,6 +151,10 @@ def subscribe(state, account, data):
             del devices[device]
     device = secrets.token_urlsafe(18)
     devices[device] = dict(account=account, subscription=dict(endpoint=address, keys={k: keys[k] for k in ('auth', 'p256dh')}))
+    now = time.time()
+    test = dict(id='test:' + device, at=now)
+    state.setdefault('push_queue', {})[test['id']] = dict(
+        device=device, item=test, version=None, attempt=0, due=now)
     return device
 
 
@@ -168,10 +172,13 @@ def claim(state):
     active = {u['id'] for u in state['users'] if u['active']}
     rows = {row['id']: row for row in state['rows']}
     for key, job in list(queue.items()):
-        row = rows.get(job['item']['row'])
-        if not row or bool(row.get('cancelled')) != job['item']['id'].startswith('cancel:') or (row.get('assignment_version') or row['id']) != job['version']:
-            del queue[key]
-            continue
+        item = job['item']
+        if not item['id'].startswith('test:'):
+            row = rows.get(item['row'])
+            if (not row or bool(row.get('cancelled')) != item['id'].startswith('cancel:')
+                    or (row.get('assignment_version') or row['id']) != job['version']):
+                del queue[key]
+                continue
         target = devices.get(job['device'])
         if not target or target['account'] not in active or job['item']['at'] < now.timestamp() - 3600:
             del queue[key]
@@ -197,6 +204,8 @@ def send(subscription, private, item):
                     data=json.dumps({'tag': sha256(item['id'].encode()).hexdigest()[:32]}),
                     headers={'Topic': sha256(item['id'].encode()).hexdigest()[:32]},
                     ttl=120, timeout=6, requests_session=session)
+            kind = 'teste de ativação' if item['id'].startswith('test:') else 'aviso de escala'
+            print('Web Push aceito pelo provedor: ' + kind, flush=True)
             return 'done'
         except WebPushException as error:
             status = error.response.status_code if error.response is not None else None
