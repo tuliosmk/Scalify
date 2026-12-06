@@ -667,9 +667,9 @@ function schedule(admin, canManage) {
       <h2 id="cancel-event-title">Cancelar evento completo</h2>
       <p><strong>${escape(cardRow.event)}</strong> · ${day(cardRow.date)}</p>
       <p>O Scalify vai cancelar todas as atribuições ativas deste evento.</p>
-      <ul>${assignments.map(row => `<li>${escape(row.role)} · ${escape(row.name)}</li>`).join('')}</ul>
+      <ul>${assignments.map(row => `<li><span aria-hidden="true">•</span><span>${escape(row.role)} · ${escape(row.name)}</span></li>`).join('')}</ul>
       <div class="actions"><button type="button" data-back autofocus>Voltar</button>
-        <button type="submit" class="danger">Cancelar evento</button></div>
+        <button type="submit" class="activity-destructive">Cancelar evento</button></div>
       <p class="form-error status error" role="alert"></p>
     </form>`;
     dialog.addEventListener('close', () => { dialog.remove(); opener?.focus(); }, {once:true});
