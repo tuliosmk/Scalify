@@ -40,6 +40,7 @@ def emit(state, account, key, title, body, row, now, swap_request=None):
     if any(item['id'] == key for item in items):
         return
     item = dict(id=key, title=title, body=body, row=row['id'], at=now, read=False)
+    item['schedule'] = {field: row[field] for field in ('date', 'event', 'role')}
     if swap_request is not None:
         item['swap_request'] = swap_request
     marker = row.get('assignment_version') or row['id']
@@ -86,10 +87,10 @@ def after_action(path, data, state, token, action):
                  'Confira e confirme sua atribuição na escala.', row, now)
         else:
             emit(state, current[0], 'swap:' + key, 'Troca aprovada',
-                 'Sua atribuição mudou.', row, now, swap_request)
+                 'Você assumiu esta atribuição.', row, now, swap_request)
             if old and old[0] != current[0]:
                 emit(state, old[0], 'swap:' + key, 'Troca aprovada',
-                     'Sua atribuição anterior foi atualizada.', row, now, swap_request)
+                     'Você deixou esta atribuição.', row, now, swap_request)
     return result
 
 

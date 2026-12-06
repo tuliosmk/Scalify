@@ -1,5 +1,10 @@
 # Histórico do Scalify
 
+## 0.3.9
+
+- Identifica a escala em cada aviso da Central com a data, o turno e a função.
+- Distingue avisos sobre a atribuição assumida e a atribuição deixada em trocas aprovadas.
+
 ## 0.3.8
 
 - Exibe a data e a hora de cada aviso na Central, no horário de São Paulo.

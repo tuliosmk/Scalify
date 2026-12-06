@@ -186,3 +186,5 @@ body{font-size:16px;line-height:1.5;min-height:100dvh}main{padding-bottom:42px}.
 .notification-target-card{outline:2px solid var(--a);outline-offset:2px}
 
 .notification-time{display:block;margin-top:2px;font-size:.82em;font-variant-numeric:tabular-nums}
+
+.notification-item .notification-schedule{margin:8px 0 4px;overflow-wrap:anywhere}

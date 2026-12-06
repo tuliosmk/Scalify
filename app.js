@@ -1034,7 +1034,14 @@ function notificationTime(timestamp) {
   const date = new Date(timestamp * 1000);
   if (!Number.isFinite(date.getTime())) return '';
   const parts = Object.fromEntries(notificationClock.formatToParts(date).map(({type,value}) => [type,value]));
-  return `<time class="notification-time meta" datetime="${date.toISOString()}">${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}</time>`;
+  return `<time class="notification-time meta" datetime="${date.toISOString()}">Aviso em ${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}</time>`;
+}
+
+function notificationSchedule(item, rowsById) {
+  const schedule = item.schedule ?? rowsById.get(item.row);
+  if (!schedule) return '';
+  const [year, month, date] = schedule.date.split('-');
+  return `<p class="notification-schedule"><strong>Escala</strong> <time datetime="${escape(schedule.date)}">${escape(date)}/${escape(month)}/${escape(year)}</time> · ${escape(schedule.event)} · ${escape(schedule.role)}</p>`;
 }
 
 function showNotifications() {
@@ -1044,9 +1051,11 @@ function showNotifications() {
   $('#notifications-read').disabled = !(state.notifications || []).some(item => !item.read);
   const list = $('#notifications-items');
   const scrollTop = list.scrollTop;
+  const rowsById = new Map((state.rows || []).map(row => [row.id, row]));
   const markup = items.map(item => `<article class="notification-item">
     <strong>${escape(item.title)}${item.read ? '' : '<span class="notification-dot" aria-label="Não lida"></span>'}</strong>
     ${notificationTime(item.at)}
+    ${notificationSchedule(item, rowsById)}
     <p class="meta">${escape(item.body)}</p>
     <button type="button" data-notice-id="${escape(item.id)}">${notificationSwap(item) ? 'Ver troca' : item.title === 'Confirmação solicitada' ? 'Ver atribuição' : 'Abrir escala'}</button>
     ${item.read ? '' : `<button type="button" data-read-id="${escape(item.id)}">Marcar como lida</button>`}
