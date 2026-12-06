@@ -1,5 +1,10 @@
 # Histórico do Scalify
 
+## 0.3.11
+
+- Mostra as escalas de hoje em diante por padrão. O filtro Reexibir escalas passadas inclui o histórico quando ativado.
+- Ao abrir um aviso de uma escala passada, o histórico é exibido para destacar a atribuição.
+
 ## 0.3.10
 
 - O seletor exibe Claro ou Escuro de acordo com o tema ativo.

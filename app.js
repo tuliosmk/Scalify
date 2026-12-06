@@ -357,6 +357,7 @@ function schedule(admin, canManage) {
       <label>Culto ou turno<select id="event"><option value="">Todos</option>${events.map(e=>`<option>${escape(e)}</option>`).join('')}</select></label>
       ${admin ? '<button id="open-import" class="primary">Importar escala</button>' : ''}
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="mine" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Minhas atribuições</label>
+      <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="show-past" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Reexibir escalas passadas</label>
     </section><div id="direct-reviews"></div><div id="calendar"></div>`;
   const reviews = state.direct_reviews || [];
   if (reviews.length) {
@@ -383,11 +384,17 @@ function schedule(admin, canManage) {
     const search = normalize($('#search').value.trim());
     const selectedMonth = $('#month').value;
     const event = $('#event').value;
+    const showPast = $('#show-past').checked;
     const groups = new Map();
+    let hasMatchingPast = false;
     for (const row of rows) {
       if ((selectedMonth && !row.date.startsWith(selectedMonth)) || (event && row.event !== event) ||
         ($('#mine')?.checked && row.owner !== state.user.id)) continue;
       if (row.cancelled && !canManage && row.owner !== state.user.id) continue;
+      if (!showPast && row.date < state.today) {
+        hasMatchingPast ||= !search || normalize([row.event, row.role, row.name, day(row.date)].join(' ')).includes(search);
+        continue;
+      }
       const key = JSON.stringify([row.date,row.event]);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(row);
@@ -422,7 +429,9 @@ function schedule(admin, canManage) {
           }).join('') || '<li><span></span><span class="meta">Nenhuma atividade ativa neste culto.</span></li>'}</ul></article>`;
       });
       return cards.length ? `<h2 class="month">${month(m)}</h2><div class="grid">${cards.join('')}</div>` : '';
-    }).join('') || '<p class="card panel meta">Nenhuma escala encontrada.</p>';
+    }).join('') || `<p class="card panel meta">${hasMatchingPast
+      ? 'Ative “Reexibir escalas passadas” para consultar o histórico.'
+      : 'Nenhuma escala encontrada.'}</p>`;
     $('#calendar').querySelectorAll('[data-confirm-assignment]').forEach(button => {
       button.onclick = () => {
         const row = rows.find(item => item.id === button.dataset.confirmAssignment);
@@ -447,10 +456,11 @@ function schedule(admin, canManage) {
 
   async function reloadCalendar(message) {
     const filters = {search:$('#search').value, month:$('#month').value, event:$('#event').value,
-      mine:$('#mine').checked};
+      mine:$('#mine').checked, showPast:$('#show-past').checked};
     await refresh(message);
     for (const key of ['search', 'month', 'event']) $('#' + key).value = filters[key];
     $('#mine').checked = filters.mine;
+    $('#show-past').checked = filters.showPast;
     $('#search').dispatchEvent(new Event('input'));
   }
 
@@ -1126,6 +1136,10 @@ $('#notifications-items').onclick = event => {
       const row = state.rows.find(entry => entry.id === item.row);
       if (row) {
         $('#month').value = row.date.slice(0,7);
+        if (row.date < state.today) {
+          $('#show-past').checked = true;
+          notice('As escalas passadas foram reexibidas para abrir esta atribuição.');
+        }
         $('#month').dispatchEvent(new Event('input'));
         anchor = document.querySelector(`[data-notification-row="${CSS.escape(row.id)}"]`);
       }
