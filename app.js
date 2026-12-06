@@ -298,7 +298,7 @@ async function refresh(message) {
 function render() {
   const user = state.user;
   const needsPassword = Boolean(user?.must_change_password);
-  $('#logout').hidden = !user;
+  $('#logout').hidden = !user || needsPassword;
   $('#notifications-bell').hidden = !user || needsPassword;
   updateNotificationCount();
   $('.brand').classList.toggle('brand--login', !user);
@@ -327,22 +327,62 @@ function render() {
     return;
   }
   if (needsPassword) {
+    const passwordField = (id, name, label, description, constraints) => `
+      <label for="${id}">${label}</label>
+      <div class="password-field">
+        <input id="${id}" name="${name}" type="password" autocomplete="new-password" maxlength="128" aria-describedby="${description}" ${constraints} required>
+        <button type="button" aria-controls="${id}" aria-label="Mostrar ${label.toLowerCase()}">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/>
+          </svg><span>Mostrar</span>
+        </button>
+      </div>`;
     screen.innerHTML = `<section class="login card panel" aria-labelledby="new-password-title">
+      <div class="login-brand"><img src="/scalify-icone-01.svg" alt="" width="52" height="52"><span>Scalify</span></div>
       <h1 id="new-password-title">Crie sua nova senha</h1>
       <p class="meta">Escolha uma senha diferente da temporária para acessar suas escalas.</p>
       <form id="new-password">
-        <label>Nova senha<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
-        <label>Confirme a nova senha<input name="confirmation" type="password" autocomplete="new-password" required></label>
-        <label class="check"><input id="show-new-password" type="checkbox"> Mostrar senhas</label>
-        <button class="primary">Salvar e continuar</button><p class="form-error status error" role="alert"></p>
+        <div class="password-group">
+          ${passwordField('password-new','password','Nova senha','password-help','minlength="8"')}
+          <p id="password-help" class="meta">Use de 8 a 128 caracteres.</p>
+        </div>
+        <div class="password-group">
+          ${passwordField('password-confirm','confirmation','Confirme a nova senha','password-match','')}
+          <p id="password-match" class="status error" role="alert" hidden></p>
+        </div>
+        <p class="form-error status error" role="alert"></p>
+        <button class="primary" type="submit">Salvar e continuar</button>
+        <button class="password-exit" type="button">Sair</button>
       </form></section>`;
-    $('#show-new-password').onchange = event => {
-      for (const field of $('#new-password').querySelectorAll('input[autocomplete="new-password"]')) {
-        field.type = event.target.checked ? 'text' : 'password';
-      }
+    const form = $('#new-password');
+    const confirmationField = $('#password-confirm');
+    const mismatch = $('#password-match');
+    form.querySelector('.password-exit').onclick = event => run(event.currentTarget, logout, form.querySelector('.form-error'));
+    form.querySelectorAll('.password-field button').forEach(button => {
+      const field = document.getElementById(button.getAttribute('aria-controls'));
+      const description = field.name === 'password' ? 'nova senha' : 'confirmação da senha';
+      button.setAttribute('aria-label', 'Mostrar ' + description);
+      button.onclick = () => {
+        const reveal = field.type === 'password';
+        field.type = reveal ? 'text' : 'password';
+        const label = reveal ? 'Ocultar' : 'Mostrar';
+        button.querySelector('span').textContent = label;
+        button.setAttribute('aria-label', label + ' ' + description);
+      };
+    });
+    form.oninput = () => {
+      mismatch.hidden = true;
+      mismatch.textContent = '';
+      confirmationField.removeAttribute('aria-invalid');
     };
     bind('new-password', async ({password, confirmation}) => {
-      if (password !== confirmation) throw new Error('As senhas precisam ser iguais.');
+      if (password !== confirmation) {
+        mismatch.hidden = false;
+        mismatch.textContent = 'As senhas precisam ser iguais.';
+        confirmationField.setAttribute('aria-invalid', 'true');
+        confirmationField.focus();
+        return;
+      }
       await api('change_initial_password', {password});
       active = 'schedule';
       await refresh('Senha atualizada.');
@@ -411,7 +451,7 @@ function bind(id, fn) {
   form.onsubmit = event => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(form));
-    run(event.submitter || form.querySelector('button'), () => fn(data), form.querySelector('.form-error') || form.closest('#person-card')?.querySelector('.form-error'));
+    run(event.submitter || form.querySelector('button:not([type=button])'), () => fn(data), form.querySelector('.form-error') || form.closest('#person-card')?.querySelector('.form-error'));
   };
 }
 
@@ -1112,7 +1152,7 @@ screen.onclick = event => {
     reject:'Pedido recusado.',reject_offer:'Oferta recusada. O pedido pode receber outra oferta.',toggle:'Acesso atualizado.',bootstrap_owner:'Owner inicializado.'};
   run(button, async () => { await api(action,{id,offer}); await refresh(messages[action]); });
 };
-$('#logout').onclick = event => run(event.currentTarget, async () => {
+async function logout() {
   await api('logout',{device:localStorage.getItem('scalify.push.device')});
   localStorage.removeItem('scalify.push.device');
   $('#notifications-dialog').close();
@@ -1121,7 +1161,8 @@ $('#logout').onclick = event => run(event.currentTarget, async () => {
   active = 'schedule';
   peopleSelection = '';
   await refresh();
-});
+}
+$('#logout').onclick = event => run(event.currentTarget, logout);
 const notificationDialog = $('#notifications-dialog');
 let unreadOnly = false;
 

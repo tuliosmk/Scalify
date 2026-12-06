@@ -188,3 +188,13 @@ body{font-size:16px;line-height:1.5;min-height:100dvh}main{padding-bottom:42px}.
 .notification-time{display:block;margin-top:2px;font-size:.82em;font-variant-numeric:tabular-nums}
 
 .notification-item .notification-schedule{margin:8px 0 4px;overflow-wrap:anywhere}
+
+.login .password-group{display:grid;gap:5px}
+.login .password-group p{margin:0}
+.login .password-field{display:flex;align-items:stretch;border:1px solid var(--l);border-radius:10px;background:var(--p)}
+.login .password-field:focus-within{outline:2px solid var(--a);outline-offset:2px}
+.login .password-field input{flex:1;width:0;min-width:0;border:0;border-radius:10px 0 0 10px}
+.login .password-field button{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;padding:0 10px;border:0;border-inline-start:1px solid var(--l);border-radius:0 10px 10px 0;background:transparent;color:var(--t);font-size:.875rem}
+.login .password-field button:focus-visible{outline-offset:-3px}
+.login .password-field :is(input,button):hover{background:var(--p);color:var(--t)}
+.login .password-exit{justify-self:center;background:transparent;border:0;color:var(--t);padding-inline:18px}

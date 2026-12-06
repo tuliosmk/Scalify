@@ -1,5 +1,10 @@
 # Histórico do Scalify
 
+## 0.3.13
+
+- A tela de criação de senha tem controles independentes de Mostrar e Ocultar dentro de cada campo.
+- A regra de tamanho aparece junto à nova senha, e a divergência é sinalizada junto à confirmação.
+
 ## 0.3.12
 
 - Admins podem editar o login e redefinir a senha das contas da equipe. O Owner pode fazer isso para outros Admins.
