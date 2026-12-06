@@ -4,7 +4,11 @@ const $ = selector => document.querySelector(selector);
 const screen = $('#screen');
 const nav = $('#nav');
 const icons = {'Redação':'✍️','Foto':'📸','Vídeo':'🎥','Vídeo Reels':'🎬','Vídeo TV':'📺','Designer':'🎨','Supervisão':'👨‍💼'};
+const roleNames = {owner:'Owner', admin:'Administrador', supervisor:'Supervisor', volunteer:'Voluntário'};
+const administrators = new Set(['owner', 'admin']);
+const teamRoles = new Set(['volunteer', 'supervisor']);
 const tabs = {schedule:'Escalas', wall:'Mural de trocas', settings:'Configurações'};
+let peopleSelection = '';
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
 }[char]));
@@ -16,6 +20,218 @@ const hero = (title, subtitle) => `<section class="hero"><h1>${title}</h1><p>${s
 let state = {};
 let active = 'schedule';
 let compatibleOnly = false;
+
+const preference = matchMedia('(prefers-color-scheme: dark)');
+let themeOverride;
+try { themeOverride = localStorage.getItem('scalify-theme'); } catch {}
+function applyTheme() {
+  const dark = themeOverride ? themeOverride === 'dark' : preference.matches;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('#theme').setAttribute('aria-checked', String(dark));
+  $('#theme-icon').textContent = dark ? '☾' : '☀';
+  $('#theme-label').textContent = dark ? 'Escuro' : 'Claro';
+}
+$('#theme').onclick = () => {
+  themeOverride = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  try { localStorage.setItem('scalify-theme', themeOverride); } catch {}
+  applyTheme();
+};
+preference.addEventListener('change', applyTheme);
+applyTheme();
+
+const avatar = (id, name) => `<span class="avatar" aria-hidden="true">
+  ${escape(name.trim().split(/\s+/).slice(0,2).map(word => word[0]).join('').toUpperCase())}
+  ${state.avatars?.[id] ? `<img loading="lazy" alt="" src="/api/avatar/${encodeURIComponent(id)}?v=${encodeURIComponent(state.avatars[id].split('/').pop())}">` : ''}</span>`;
+document.addEventListener('error', event => {
+  if (event.target.matches?.('.avatar img')) event.target.remove();
+}, true);
+
+function openScrollableDialog(dialog) {
+  const root = document.documentElement;
+  if (!root.classList.contains('dialog-scroll-lock')) {
+    const top = window.scrollY;
+    root.style.setProperty('--dialog-scroll-top', `-${top}px`);
+    root.classList.add('dialog-scroll-lock');
+    dialog.addEventListener('close', () => {
+      root.classList.remove('dialog-scroll-lock');
+      root.style.removeProperty('--dialog-scroll-top');
+      window.scrollTo({top, behavior:'instant'});
+    }, {once:true});
+  }
+  dialog.showModal();
+}
+
+function releaseDialog(unseen) {
+  const releases = state.releases || [];
+  if (!releases.length || document.querySelector('.release-dialog')) return;
+  const last = releases.findIndex(entry => entry.version === state.seen_release);
+  const entries = unseen && last >= 0 ? releases.slice(0,last) : releases;
+  if (!entries.length) return;
+  const dialog = document.createElement('dialog');
+  dialog.className = 'assignment-dialog release-dialog scroll-dialog';
+  dialog.setAttribute('aria-labelledby', 'release-title');
+  const renderEntries = (items, limit) => items.map(entry =>
+    `<section><h3>v${escape(entry.version)}</h3><ul>${entry.notes.slice(0,limit).map(note =>
+      `<li>${escape(note)}</li>`).join('')}</ul></section>`).join('');
+  const summary = unseen && (entries.length > 1 || entries[0].notes.length > 3 || releases.length > 1);
+  dialog.innerHTML = `<header><h2 id="release-title">${unseen ? 'O que há de novo' : 'Histórico de versões'}</h2></header>
+    <div class="dialog-scroll-body" tabindex="0" role="region" aria-label="Notas da versão">${renderEntries(unseen ? entries.slice(0,1) : entries, unseen ? 3 : Infinity)}</div>
+    <footer><p class="status error" role="alert"></p><div class="actions">
+      ${summary ? '<button type="button" data-release-history>Ver todas as novidades</button>' : ''}
+      <button type="button" class="primary" autofocus>${unseen ? 'Continuar' : 'Fechar'}</button>
+    </div></footer>`;
+  dialog.onclose = () => dialog.remove();
+  if (unseen) dialog.oncancel = event => event.preventDefault();
+  const more = dialog.querySelector('[data-release-history]');
+  if (more) more.onclick = () => {
+    const body = dialog.querySelector('.dialog-scroll-body');
+    body.innerHTML = renderEntries(releases, Infinity);
+    dialog.querySelector('#release-title').textContent = 'Histórico de versões';
+    body.scrollTop = 0;
+    body.focus({preventScroll:true});
+    more.remove();
+  };
+  dialog.querySelector('.primary').onclick = event => run(event.currentTarget, async () => {
+    if (unseen) {
+      await api('see_release', {version:releases[0].version});
+      state.seen_release = releases[0].version;
+    }
+    dialog.close();
+  }, dialog.querySelector('[role="alert"]'));
+  document.body.append(dialog);
+  openScrollableDialog(dialog);
+}
+
+function profileView() {
+  const user = state.user;
+  screen.innerHTML = hero('Perfil','Gerencie a foto que aparece nas escalas e no Mural.') + `
+    <section class="card panel stack"><div class="profile-photo">${avatar(user.id,user.name)}</div>
+    <h2>${escape(user.name)}</h2>
+    ${state.avatars_enabled ? `<div id="avatar-form">
+      <label>Foto de perfil<input name="photo" type="file" accept="image/jpeg,image/png,image/webp"></label>
+      <div class="actions">
+      ${state.avatars?.[user.id] ? '<button type="button" id="remove-avatar">Remover foto</button>' : ''}</div>
+      <p class="form-error status error" role="alert"></p></div>` :
+      '<p class="meta">O armazenamento de fotos ainda não está configurado neste ambiente.</p>'}</section>`;
+  if (!state.avatars_enabled) return;
+  const field = $('#avatar-form input');
+  field.onchange = async () => {
+    const [file] = field.files;
+    if (!file) return;
+    field.value = '';
+    const error = $('#avatar-form .form-error');
+    error.textContent = '';
+    if (file.size > 2_000_000) {
+      error.textContent = 'Selecione uma imagem de até 2 MB.';
+      return;
+    }
+    if (file.type && !['image/jpeg','image/png','image/webp'].includes(file.type)) {
+      error.textContent = 'Use uma imagem JPG, PNG ou WebP.';
+      return;
+    }
+    field.disabled = true;
+    const url = URL.createObjectURL(file);
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      if (image.naturalWidth * image.naturalHeight > 20_000_000) {
+        throw new Error('Use uma imagem de até 20 megapixels.');
+      }
+      if (field.isConnected) editAvatar(image, field);
+    } catch (failure) {
+      error.textContent = failure instanceof DOMException ? 'Não foi possível abrir a imagem.' : failure.message;
+    } finally {
+      URL.revokeObjectURL(url);
+      field.disabled = false;
+    }
+  };
+  if ($('#remove-avatar')) $('#remove-avatar').onclick = event => run(event.currentTarget, async () => {
+    await api('set_avatar', {remove:true});
+    await refresh('Foto removida.');
+  }, $('#avatar-form .form-error'));
+}
+
+function editAvatar(image, opener) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'assignment-dialog avatar-editor';
+  dialog.setAttribute('aria-labelledby', 'avatar-editor-title');
+  dialog.innerHTML = `<h2 id="avatar-editor-title">Ajustar foto de perfil</h2>
+    <p id="avatar-editor-help" class="meta">Arraste a foto ou use as setas do teclado para centralizar.</p>
+    <canvas width="256" height="256" tabindex="0" aria-label="Prévia circular do recorte"
+      aria-describedby="avatar-editor-help"></canvas>
+    <label>Zoom<input type="range" min="1" max="4" step="0.05" value="1"></label>
+    <p class="form-error status error" role="alert"></p>
+    <div class="actions"><button type="button" class="crop-cancel">Cancelar</button>
+      <button type="button" class="primary">Salvar foto</button></div>`;
+  document.body.append(dialog);
+  const canvas = dialog.querySelector('canvas');
+  const context = canvas.getContext('2d', {alpha:false});
+  const zoom = dialog.querySelector('input');
+  const cancel = dialog.querySelector('.crop-cancel');
+  const save = dialog.querySelector('.primary');
+  const size = canvas.width;
+  const baseScale = size / Math.min(image.naturalWidth, image.naturalHeight);
+  let x = 0, y = 0;
+  let drag;
+
+  function draw() {
+    const scale = baseScale * Number(zoom.value);
+    const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
+    const maxX = Math.max(0, (width - size) / 2), maxY = Math.max(0, (height - size) / 2);
+    x = Math.max(-maxX, Math.min(x, maxX));
+    y = Math.max(-maxY, Math.min(y, maxY));
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, size, size);
+    context.drawImage(image, (size - width) / 2 + x, (size - height) / 2 + y, width, height);
+  }
+
+  zoom.oninput = draw;
+  canvas.onpointerdown = event => {
+    if (drag || event.button !== 0) return;
+    drag = {id:event.pointerId, x:event.clientX, y:event.clientY};
+    canvas.setPointerCapture(event.pointerId);
+  };
+  canvas.onpointermove = event => {
+    if (drag?.id !== event.pointerId) return;
+    const pixels = size / canvas.getBoundingClientRect().width;
+    x += (event.clientX - drag.x) * pixels;
+    y += (event.clientY - drag.y) * pixels;
+    drag = {id:event.pointerId, x:event.clientX, y:event.clientY};
+    draw();
+  };
+  canvas.onlostpointercapture = () => { drag = undefined; };
+  canvas.onkeydown = event => {
+    const directions = {ArrowLeft:[-8,0],ArrowRight:[8,0],ArrowUp:[0,-8],ArrowDown:[0,8]};
+    const direction = directions[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    x += direction[0];
+    y += direction[1];
+    draw();
+  };
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = event => { if (save.disabled) event.preventDefault(); };
+  dialog.onclose = () => { dialog.remove(); if (opener.isConnected) opener.focus(); };
+  save.onclick = () => run(save, async () => {
+    cancel.disabled = true;
+    canvas.inert = true;
+    zoom.disabled = true;
+    try {
+      const encoded = canvas.toDataURL('image/jpeg', 0.92).split(',')[1];
+      await api('set_avatar', {image:encoded});
+      dialog.close();
+      await refresh('Foto atualizada.');
+      $('#avatar-form input')?.focus();
+    } finally {
+      cancel.disabled = false;
+      canvas.inert = false;
+      zoom.disabled = false;
+    }
+  }, dialog.querySelector('.form-error'));
+  draw();
+  dialog.showModal();
+}
 
 async function api(path, data) {
   const response = await fetch('/api/' + path, data === undefined ? {} : {
@@ -70,32 +286,53 @@ async function refresh(message) {
   state = await api('state');
   render();
   notice(message);
+  if (state.user && new URLSearchParams(location.search).has('notificacoes')) {
+    history.replaceState(null, '', location.pathname);
+    $('#notifications-bell').click();
+  } else if (state.user && !$('#notifications-dialog').open && state.releases?.[0]?.version !== state.seen_release) {
+    releaseDialog(true);
+  }
 }
 
 function render() {
   const user = state.user;
   $('#logout').hidden = !user;
+  $('#notifications-bell').hidden = !user;
+  updateNotificationCount();
+  $('.brand').classList.toggle('brand--login', !user);
   nav.hidden = !user;
-  $('#profile').textContent = user
-    ? user.name + ' · ' + (user.role === 'admin' ? 'Administrador' : 'Voluntário')
-    : 'Mídia Verbo Janga';
+  const profile = $('#profile');
+  const version = $('#release-version');
+  profile.hidden = !user;
+  version.hidden = !user || !state.releases?.length;
+  if (user) {
+    profile.innerHTML = `${avatar(user.id,user.name)} <span>${escape(user.name)}</span>`;
+    profile.setAttribute('aria-label', 'Abrir perfil de ' + user.name);
+    profile.onclick = () => { active = 'profile'; render(); };
+    if (!version.hidden) version.textContent = 'v' + state.releases[0].version;
+    version.onclick = () => releaseDialog(false);
+  }
   if (!user) {
-    screen.innerHTML = `<section class="login card panel">
-      ${hero('Escala da Mídia','Entre para consultar a escala e acompanhar as trocas.')}
-      <form id="login"><label>Usuário<input name="login" autocomplete="username" required></label>
-      <label>Senha<input type="password" name="password" autocomplete="current-password" required></label>
+    screen.innerHTML = `<section class="login card panel" aria-labelledby="login-title">
+      <div class="login-brand"><img src="/scalify-icone-01.svg" alt="" width="52" height="52"><span>Scalify</span></div>
+      <h1 id="login-title">Painel de Escalas</h1>
+      <p class="meta">Consulte suas escalas e acompanhe os pedidos de troca.</p>
+      <form id="login"><label>Usuário<input name="login" autocomplete="username" placeholder="Seu usuário" required></label>
+      <label>Senha<input type="password" name="password" autocomplete="current-password" placeholder="Sua senha" required></label>
       <button class="primary">Entrar</button><p class="form-error status error" role="alert"></p></form>
-      ${state.demo ? '<p class="meta">Teste com admin, rebeca ou cassia. Senha de demonstração: teste1234.</p>' : ''}</section>`;
-    bind('login', async fields => { await api('login', fields); active = 'schedule'; await refresh(); });
+      ${state.demo ? '<p class="meta">Teste com admin, rebeca ou cassia. Use a senha do seu ambiente de demonstração.</p>' : ''}</section>`;
+    bind('login', async fields => { await api('login', {...fields, device:localStorage.getItem('scalify.push.device')}); active = 'schedule'; await refresh(); });
     return;
   }
-  const admin = user.role === 'admin';
-  if (!admin && active === 'settings') active = 'schedule';
-  nav.innerHTML = Object.entries(tabs).filter(([key]) => admin || key !== 'settings')
+  const admin = administrators.has(user.role);
+  const canManage = admin || user.role === 'supervisor';
+  if (!canManage && active === 'settings') active = 'schedule';
+  nav.innerHTML = Object.entries(tabs).filter(([key]) => canManage || key !== 'settings')
     .map(([key,label]) => `<button data-tab="${key}" ${active===key?'aria-current="page"':''}>${label}</button>`).join('');
-  if (active === 'schedule') schedule(admin);
+  if (active === 'schedule') schedule(admin, canManage);
   if (active === 'wall') wall(admin);
-  if (active === 'settings') settings();
+  if (active === 'settings') settings(admin);
+  if (active === 'profile') profileView();
 }
 
 function bind(id, fn) {
@@ -103,11 +340,13 @@ function bind(id, fn) {
   form.onsubmit = event => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(form));
-    run(event.submitter || form.querySelector('button'), () => fn(data), form.querySelector('.form-error'));
+    run(event.submitter || form.querySelector('button'), () => fn(data), form.querySelector('.form-error') || form.closest('#person-card')?.querySelector('.form-error'));
   };
 }
 
-function schedule(admin) {
+const assignmentVersion = row => row.assignment_version || row.id;
+
+function schedule(admin, canManage) {
   const rows = [...state.rows].sort((a,b) => a.date.localeCompare(b.date));
   const months = [...new Set(rows.map(row => row.date.slice(0,7)))];
   const events = [...new Set(rows.map(row => row.event))];
@@ -116,17 +355,46 @@ function schedule(admin) {
       <label>Buscar<input type="search" id="search" placeholder="Pessoa, função ou culto"></label>
       <label>Mês<select id="month"><option value="">Todos os meses</option>${months.map(m=>`<option value="${m}">${month(m)}</option>`).join('')}</select></label>
       <label>Culto ou turno<select id="event"><option value="">Todos</option>${events.map(e=>`<option>${escape(e)}</option>`).join('')}</select></label>
-      ${admin ? '<button id="open-import" class="primary">Importar escala</button>' :
-        '<label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="mine" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Minhas atribuições</label>'}
-    </section><div id="calendar"></div>`;
+      ${admin ? '<button id="open-import" class="primary">Importar escala</button>' : ''}
+      <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="mine" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Minhas atribuições</label>
+      <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="show-past" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Reexibir escalas passadas</label>
+    </section><div id="direct-reviews"></div><div id="calendar"></div>`;
+  const reviews = state.direct_reviews || [];
+  if (reviews.length) {
+    const labels = {pending:'Aguardando aprovação', approved:'Aprovado', rejected:'Recusado', outdated:'Desatualizado'};
+    $('#direct-reviews').innerHTML = `<details class="panel card stack" ${reviews.some(item => item.status === 'pending') ? 'open' : ''}>
+      <summary><strong>Pedidos de alteração na escala</strong></summary>
+      ${[...reviews].reverse().map(item => `<article class="direct-review"><b>${labels[item.status]} · ${escape(item.requested_by)}</b>
+        ${item.changes.map(change => `<div>${day(change.date)} · ${escape(change.event)} · ${escape(change.role)}:
+          ${escape(change.before)} → ${escape(change.after)}</div>`).join('')}
+        ${item.reason ? `<p class="meta">${escape(item.reason)}</p>` : ''}
+        ${admin && item.status === 'pending' && (item.requester !== state.user.id || state.user.role === 'owner') ? `<div class="actions">
+          <button class="primary" data-review="approved" data-review-id="${escape(item.id)}">Aprovar</button>
+          ${item.requester !== state.user.id ? `<button data-review="rejected" data-review-id="${escape(item.id)}">Recusar</button>` : ''}</div>` : ''}
+        <p class="form-error status error" role="alert"></p></article>`).join('')}</details>`;
+    $('#direct-reviews').querySelectorAll('[data-review]').forEach(button => {
+      button.onclick = () => run(button, async () => {
+        const result = await api('review_direct_change', {id:button.dataset.reviewId, decision:button.dataset.review});
+        await reloadCalendar(result.status === 'outdated' ? 'Pedido desatualizado. A escala foi preservada.' :
+          result.status === 'approved' ? 'Alteração aprovada.' : 'Pedido recusado.');
+      }, button.closest('article').querySelector('.form-error'));
+    });
+  }
   function filter() {
     const search = normalize($('#search').value.trim());
     const selectedMonth = $('#month').value;
     const event = $('#event').value;
+    const showPast = $('#show-past').checked;
     const groups = new Map();
+    let hasMatchingPast = false;
     for (const row of rows) {
       if ((selectedMonth && !row.date.startsWith(selectedMonth)) || (event && row.event !== event) ||
         ($('#mine')?.checked && row.owner !== state.user.id)) continue;
+      if (row.cancelled && !canManage && row.owner !== state.user.id) continue;
+      if (!showPast && row.date < state.today) {
+        hasMatchingPast ||= !search || normalize([row.event, row.role, row.name, day(row.date)].join(' ')).includes(search);
+        continue;
+      }
       const key = JSON.stringify([row.date,row.event]);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(row);
@@ -136,19 +404,192 @@ function schedule(admin) {
     $('#calendar').innerHTML = months.map(m => {
       const cards = shown.filter(group => group[0].date.startsWith(m)).map(group => {
         const {date,event} = group[0];
-        return `<article class="card ${/^culto/i.test(event)?'special':''}"><header>
-          <time datetime="${date}">${day(date)}</time><h2>${escape(event)}</h2></header><ul>
-          ${group.map(row => {
+        const cardRows = rows.filter(row => row.date === date && row.event === event);
+        const cancelledCount = cardRows.filter(row => row.cancelled).length;
+        const activeCount = cardRows.length - cancelledCount;
+        const visibleRows = group.filter(row => !row.cancelled || row.owner === state.user.id);
+        return `<article class="card schedule-card ${/^culto/i.test(event)?'special':''}"><header>
+          <div><time datetime="${date}">${day(date)}</time><h2>${escape(event)}</h2></div>
+          ${canManage && date >= state.today ? `<details class="schedule-actions"><summary aria-label="Opções de ${escape(event)} em ${day(date)}">⋯</summary>
+            <div class="schedule-actions-menu">
+              ${activeCount ? `<button type="button" data-schedule-action="swap" data-card="${escape(group[0].id)}">Trocar voluntários</button>
+              <button type="button" data-schedule-action="replace" data-card="${escape(group[0].id)}">Substituir voluntário</button>
+              <button type="button" data-schedule-action="cancel" data-card="${escape(group[0].id)}">Cancelar atividade</button>` : ''}
+              ${cancelledCount ? `<button type="button" data-schedule-action="restore" data-card="${escape(group[0].id)}">Atividades canceladas (${cancelledCount})</button>` : ''}
+            </div></details>` : ''}</header><ul>
+          ${visibleRows.map(row => {
             const mine = row.owner === state.user.id;
-            return `<li${mine ? ' class="own-assignment"' : ''}><span class="ico" aria-hidden="true">${icons[row.role] || '•'}</span><span>
-              <strong>${escape(row.role)}</strong><b class="line">${escape(row.name)}</b>
+            return `<li data-notification-row="${escape(row.id)}"${mine ? ' class="own-assignment"' : ''}><span class="ico" aria-hidden="true">${icons[row.role] || '•'}</span><span>
+              <strong>${escape(row.role)}</strong><b class="person-with-avatar line">${avatar(row.owner,row.name)} ${escape(row.name)}</b>
               ${mine ? '<span class="assignment-label">Sua atribuição</span>' : ''}
+              <span class="pill ${row.cancelled ? 'pill--outdated' : row.confirmation ? 'pill--approved' : 'pill--open'}">
+                ${row.cancelled ? 'Cancelada' : row.confirmation ? 'Confirmado' : 'Pendente'}</span>
+              ${mine && row.date >= state.today && !row.cancelled && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
             </span></li>`;
-          }).join('')}</ul></article>`;
+          }).join('') || '<li><span></span><span class="meta">Nenhuma atividade ativa neste culto.</span></li>'}</ul></article>`;
       });
       return cards.length ? `<h2 class="month">${month(m)}</h2><div class="grid">${cards.join('')}</div>` : '';
-    }).join('') || '<p class="card panel meta">Nenhuma escala encontrada.</p>';
+    }).join('') || `<p class="card panel meta">${hasMatchingPast
+      ? 'Ative “Reexibir escalas passadas” para consultar o histórico.'
+      : 'Nenhuma escala encontrada.'}</p>`;
+    $('#calendar').querySelectorAll('[data-confirm-assignment]').forEach(button => {
+      button.onclick = () => {
+        const row = rows.find(item => item.id === button.dataset.confirmAssignment);
+        run(button, async () => {
+          await api('confirm_assignment', {id:row.id, version:assignmentVersion(row)});
+          await reloadCalendar('Escala confirmada.');
+        });
+      };
+    });
+    $('#calendar').querySelectorAll('[data-schedule-action]').forEach(button => {
+      button.onclick = () => {
+        const menu = button.closest('details');
+        menu.open = false;
+        const row = rows.find(item => item.id === button.dataset.card);
+        const action = button.dataset.scheduleAction;
+        const opener = menu.querySelector('summary');
+        if (action === 'cancel' || action === 'restore') openActivityStatus(row, action === 'restore', opener);
+        else openAssignmentEditor(row, action === 'swap', opener);
+      };
+    });
   }
+
+  async function reloadCalendar(message) {
+    const filters = {search:$('#search').value, month:$('#month').value, event:$('#event').value,
+      mine:$('#mine').checked, showPast:$('#show-past').checked};
+    await refresh(message);
+    for (const key of ['search', 'month', 'event']) $('#' + key).value = filters[key];
+    $('#mine').checked = filters.mine;
+    $('#show-past').checked = filters.showPast;
+    $('#search').dispatchEvent(new Event('input'));
+  }
+
+  function openAssignmentEditor(cardRow, isSwap, opener) {
+    const panel = document.createElement('dialog');
+    panel.className = 'assignment-dialog';
+    panel.setAttribute('aria-labelledby', 'assignment-dialog-title');
+    const accounts = new Map(state.assignment_accounts.map(account => [account.id, account]));
+    const qualified = (id, role) => accounts.get(id)?.skills.some(skill => normalize(skill) === normalize(role));
+    const slotLabel = row => `${day(row.date)} · ${escape(row.event)} · ${escape(row.role)}`;
+    const option = (id, label) => `<option value="${escape(id)}">${label}</option>`;
+    const sources = rows.filter(row => !row.cancelled && row.date === cardRow.date && row.event === cardRow.event &&
+      (!isSwap || accounts.has(row.owner)));
+    const options = sources.map(row => option(row.id, `${escape(row.name)} · ${escape(row.role)}`)).join('');
+    panel.innerHTML = `<h2 id="assignment-dialog-title">${isSwap ? 'Trocar voluntários' : 'Substituir voluntário'}</h2>
+      <p class="meta">${day(cardRow.date)} · ${escape(cardRow.event)}</p>
+      <form id="assignment-edit-form">
+        <label>Atribuição de origem<select name="source" required>${options}</select></label>
+        <label>${isSwap ? 'Atribuição para trocar' : 'Pessoa que vai assumir'}<select name="target" required></select></label>
+        <p class="meta assignment-empty" role="status" hidden></p>
+        <div class="assignment-review" aria-live="polite" hidden></div>
+        <p class="form-error status error" role="alert"></p>
+        <div class="actions"><button type="button" class="cancel-assignment-edit">Cancelar</button>
+          <button class="primary" disabled>${isSwap ? 'Confirmar troca' : 'Confirmar substituição'}</button></div>
+      </form>`;
+    screen.append(panel);
+    const sourceField = panel.querySelector('[name="source"]');
+    const targetField = panel.querySelector('[name="target"]');
+    const submit = panel.querySelector('.primary');
+    const review = panel.querySelector('.assignment-review');
+    const empty = panel.querySelector('.assignment-empty');
+    let candidates = new Map();
+
+    function updatePreview() {
+      const row = sources.find(item => item.id === sourceField.value);
+      const target = candidates.get(targetField.value);
+      submit.disabled = !target;
+      const involvesMe = row?.owner === state.user.id || (isSwap ? target?.owner : target?.id) === state.user.id;
+      submit.textContent = involvesMe ? 'Enviar para aprovação' : isSwap ? 'Confirmar troca' : 'Confirmar substituição';
+      review.hidden = !target;
+      if (!target) return;
+      const changes = isSwap ? [[row,target.name],[target,row.name]] : [[row,target.name]];
+      review.innerHTML = changes.map(([slot, name]) => `<div><span class="meta">${slotLabel(slot)}</span>
+        <p>${escape(slot.name)} → <strong>${escape(name)}</strong></p></div>`).join('') +
+        `<p class="meta">${isSwap ? 'As duas atribuições ficam pendentes de confirmação.' : 'A atribuição fica pendente de confirmação.'}</p>${involvesMe
+          ? '<p class="meta">Como sua conta participa, a escala só muda após a aprovação.</p>' : ''}`;
+    }
+
+    function updateCandidates() {
+      const row = sources.find(item => item.id === sourceField.value);
+      const available = !row ? [] : isSwap ? rows.filter(item => !item.cancelled && item.date >= state.today && item.owner !== row.owner &&
+        qualified(item.owner, row.role) && qualified(row.owner, item.role)) :
+        state.assignment_accounts.filter(account => account.id !== row.owner && qualified(account.id, row.role));
+      candidates = new Map(available.map(item => [item.id,item]));
+      targetField.innerHTML = option('', 'Selecione') + available.map(item =>
+        option(item.id, isSwap ? `${slotLabel(item)} · ${escape(item.name)}` : escape(item.name))).join('');
+      targetField.disabled = !available.length;
+      empty.hidden = !!available.length;
+      empty.textContent = isSwap ? 'Nenhuma atribuição do dia ou futura é compatível. Cada pessoa precisa ter a habilidade da função que vai assumir, inclusive você se estiver na troca.' :
+        'Nenhum voluntário ativo tem a habilidade exigida.';
+      updatePreview();
+    }
+
+    sourceField.onchange = updateCandidates;
+    targetField.onchange = updatePreview;
+    panel.querySelector('.cancel-assignment-edit').onclick = () => panel.close();
+    panel.onclose = () => {
+      panel.remove();
+      if (opener.isConnected) opener.focus();
+    };
+    bind('assignment-edit-form', async ({source, target}) => {
+      const row = sources.find(item => item.id === source);
+      const selected = candidates.get(target);
+      if (!row || !selected) return;
+      const result = await api('edit_assignment', {id:row.id, version:assignmentVersion(row),
+        ...(isSwap ? {swap_id:selected.id, swap_version:assignmentVersion(selected)} : {account_id:selected.id})});
+      panel.close();
+      await reloadCalendar(result.pending ? 'Pedido enviado. Veja a decisão em Pedidos de alteração na escala.' : isSwap ? 'Troca concluída. As duas atribuições aguardam confirmação.' : 'Voluntário substituído.');
+    });
+    updateCandidates();
+    panel.showModal();
+  }
+  function openActivityStatus(cardRow, restore, opener) {
+    const activities = rows.filter(row => row.date === cardRow.date && row.event === cardRow.event &&
+      Boolean(row.cancelled) === restore);
+    const panel = document.createElement('dialog');
+    panel.className = 'assignment-dialog';
+    panel.setAttribute('aria-labelledby', 'activity-dialog-title');
+    panel.innerHTML = `<h2 id="activity-dialog-title">${restore ? 'Atividades canceladas' : 'Cancelar atividade'}</h2>
+      <p class="meta">${day(cardRow.date)} · ${escape(cardRow.event)}</p>
+      <form id="activity-status-form">
+        <label>Atividade<select name="activity" required><option value="">Selecione uma atividade</option>
+          ${activities.map(row => `<option value="${escape(row.id)}">${escape(row.role)} · ${escape(row.name)}${restore ? ' · Cancelada' : ''}</option>`).join('')}
+        </select></label>
+        <div class="assignment-review" aria-live="polite" hidden></div>
+        <p class="form-error status error" role="alert"></p>
+        <div class="actions"><button type="button" class="cancel-assignment-edit">Voltar</button>
+          <button class="primary${restore ? '' : ' activity-destructive'}" disabled>
+            ${restore ? 'Reativar atividade' : 'Confirmar cancelamento'}
+          </button></div>
+      </form>`;
+    screen.append(panel);
+    const field = panel.querySelector('select');
+    const submit = panel.querySelector('.primary');
+    const review = panel.querySelector('.assignment-review');
+    field.onchange = () => {
+      const row = activities.find(item => item.id === field.value);
+      submit.disabled = !row;
+      review.hidden = !row;
+      if (row) review.innerHTML = `<p><strong>${escape(row.role)} · ${escape(row.name)}</strong><br>
+        ${restore ? 'A atribuição voltará como Pendente.' :
+          'A atribuição sairá da escala ativa. Pedidos de troca em aberto serão encerrados.'}</p>`;
+    };
+    panel.querySelector('.cancel-assignment-edit').onclick = () => panel.close();
+    panel.onclose = () => {
+      panel.remove();
+      if (opener.isConnected) opener.focus();
+    };
+    bind('activity-status-form', async ({activity}) => {
+      const row = activities.find(item => item.id === activity);
+      if (!row) return;
+      await api(restore ? 'restore_assignment' : 'cancel_assignment', {id:row.id, version:assignmentVersion(row)});
+      panel.close();
+      await reloadCalendar(restore ? 'Atividade ' + row.role + ' reativada. Confirmação pendente.' :
+        'Atividade ' + row.role + ' cancelada.');
+    });
+    panel.showModal();
+  }
+
   for (const field of document.querySelectorAll('.tools input,.tools select')) field.oninput = filter;
   if (admin) $('#open-import').onclick = importView;
   filter();
@@ -192,64 +633,124 @@ function importView() {
       notice('Selecione a aba e gere a prévia.');
       return;
     }
-    const months = [...new Set(result.rows.map(row => row.date.slice(0,7)))].sort();
+    const counts = result.rows.reduce((all, row) => {
+      all[row.kind]++;
+      return all;
+    }, {new:0, same:0, past:0, conflict:0});
+    const sections = [
+      ['conflict', 'Divergências'], ['new', 'Novas atribuições'],
+      ['same', 'Publicadas e preservadas'], ['past', 'Datas passadas ignoradas'],
+      ['missing', 'Ausentes do arquivo · mantidas na escala']
+    ];
+    const entries = result.rows.map((row,index) => ({...row,index})).concat(
+      (result.missing || []).map(row => ({...row, kind:'missing', current:row.name})));
+    const sectionHtml = sections.map(([kind,title]) => {
+      const rows = entries.filter(row => row.kind === kind).sort((a,b) => a.date.localeCompare(b.date));
+      if (!rows.length) return '';
+      const table = `<div class="table" tabindex="0"><table><thead><tr><th>Atribuição</th>
+        <th>Publicado</th><th>Importado</th>${kind === 'conflict' ? '<th>Ação</th>' : ''}
+        </tr></thead><tbody>
+        ${rows.map(row => `<tr><td><strong>${day(row.date)}</strong><br>${escape(row.event)} · ${escape(row.role)}</td>
+          <td>${row.targets ? row.targets.map(target => escape(target.name) +
+            (target.cancelled ? ' (Cancelada)' : target.confirmed ? ' (Confirmado)' : ' (Pendente)')).join('<br>') :
+            row.current ? escape(row.current) + (row.cancelled ? ' (Cancelada)' : '') : '—'}</td>
+          <td>${kind === 'missing' ? '—' : escape(row.name)}</td>
+          ${kind === 'conflict' ? `<td><select data-import-index="${row.index}" aria-label="Ação para ${escape(row.name)}, ${day(row.date)}, ${escape(row.role)}">
+            <option value="keep">Manter publicado</option><option value="add">Adicionar atribuição</option>
+            ${row.targets.map(target => `<option value="${escape(target.id)}">Substituir ${escape(target.name)}${target.cancelled ? ' (Cancelada)' : ''}</option>`).join('')}
+          </select></td>` : ''}</tr>`).join('')}
+        </tbody></table></div>`;
+      return `<details ${kind === 'conflict' || kind === 'new' ? 'open' : ''}>
+        <summary><strong>${title} (${rows.length})</strong></summary>${table}</details>`;
+    }).join('');
     $('#preview').innerHTML = `<section class="card panel stack">
-      <h2>Prévia da publicação</h2><div class="table" tabindex="0">
-      <table><thead><tr><th>Data</th><th>Culto ou turno</th><th>Função</th><th>Voluntário</th></tr></thead><tbody>
-      ${result.rows.map(row=>`<tr><td>${day(row.date)}</td><td>${escape(row.event)}</td><td>${escape(row.role)}</td><td>${escape(row.name)}</td></tr>`).join('')}
-      </tbody></table></div><p class="meta">${result.rows.length} atribuições. A publicação substitui os dados dos meses incluídos e reaplica as trocas aprovadas quando encontra a atribuição original. Meses: ${months.map(month).join(', ')}.</p>
+      <h2>Prévia da publicação</h2>
+      <p>${counts.new} novas · ${counts.conflict} divergências · ${counts.same} preservadas · ${counts.past} datas passadas ignoradas · ${result.missing?.length || 0} ausentes mantidas</p>
+      ${sectionHtml}
+      ${result.pending?.length ? `<h3>Possíveis vínculos pendentes</h3><ul>${result.pending.map(person =>
+        `<li><span></span><span><b>${escape(person.name)}</b><span class="meta">${person.suggestions.length ?
+          'Possível correspondência: ' + escape(person.suggestions.join(', ')) : 'Sem conta vinculada'}</span></span></li>`).join('')}</ul>
+        <p class="meta">Após publicar, resolva os vínculos em Configurações → Pessoas.</p>` : ''}
+      <div id="import-confirmation" hidden>
+        <p id="import-impact" role="status"></p>
+        <label><span><input type="checkbox" id="accept-import-changes"> Confirmo as mudanças selecionadas na escala publicada.</span></label>
+      </div>
+      <p class="form-error status error" id="publish-error" role="alert"></p>
       <div><button class="primary" id="publish">Publicar escala</button></div></section>`;
-    $('#publish').onclick = event => run(event.currentTarget, async () => {
-      await api('publish', {id:result.id});
-      await refresh('Escala publicada.');
-    });
+    const selectors = [...$('#preview').querySelectorAll('[data-import-index]')];
+    const confirmation = $('#import-confirmation');
+    const checkbox = $('#accept-import-changes');
+    const publish = $('#publish');
+    const selections = () => Object.fromEntries(selectors.map(select => [select.dataset.importIndex, select.value]));
+    function updatePublication() {
+      const chosen = Object.values(selections()).filter(value => value !== 'keep');
+      const added = chosen.filter(value => value === 'add').length;
+      const replaced = chosen.length - added;
+      confirmation.hidden = !chosen.length;
+      $('#import-impact').textContent = `Nas funções já publicadas: ${added} novas atribuições e ${replaced} substituições.`;
+      publish.disabled = chosen.length ? !checkbox.checked : !counts.new;
+    }
+    selectors.forEach(select => { select.onchange = () => { checkbox.checked = false; updatePublication(); }; });
+    checkbox.onchange = updatePublication;
+    updatePublication();
+    publish.onclick = event => run(event.currentTarget, async () => {
+      const applied = await api('publish', {id:result.id, decisions:selections(), confirmed:checkbox.checked});
+      await refresh(`Escala publicada. ${applied.added} adicionadas e ${applied.replaced} substituídas.`);
+    }, $('#publish-error'));
     $('#preview').scrollIntoView({block:'start'});
   });
 }
 
 function wall(admin) {
-  const own = state.rows.filter(row=>row.owner===state.user.id &&
+  const own = state.rows.filter(row=>!row.cancelled && row.owner===state.user.id && row.date>=state.today &&
     !state.requests.some(request=>request.status==='open' && request.row.id===row.id));
   const skills = new Set((state.user.skills || []).map(normalize));
   const qualifiedFor = role => skills.has(normalize(role));
-  const status = {open:'Aberto', approved:'Aprovado', rejected:'Recusado', outdated:'Atribuição substituída'};
+  const status = {open:'Aberto', approved:'Aprovado', rejected:'Recusado', outdated:'Atribuição substituída', cancelled:'Atividade cancelada'};
   screen.innerHTML = hero('Mural de trocas','Acompanhe os pedidos e as ofertas de cobertura.') +
-    (!admin && own.length ? `<section class="card panel stack"><h2>Pedir troca</h2>
+    (own.length ? `<section class="card panel stack"><h2>Pedir troca</h2>
     <form id="request"><label>Minha atribuição<select name="id" required><option value="">Selecione</option>
     ${own.map(row=>`<option value="${row.id}">${day(row.date)} · ${escape(row.event)} · ${escape(row.role)}</option>`).join('')}</select></label>
     <label>Observação (opcional)<textarea name="reason" rows="2" maxlength="280"></textarea></label>
     <div><button class="primary">Abrir pedido</button></div></form></section>` :
-      !admin ? '<p class="swap-unavailable meta">Você não tem atribuições disponíveis para pedir troca.</p>' : '') +
-    (!admin ? `<label class="card panel swap-filter">
+      '<p class="swap-unavailable meta">Você não tem atribuições disponíveis para pedir troca.</p>') +
+    `<label class="card panel swap-filter">
       <span class="swap-switch"><input type="checkbox" role="switch" id="compatible-only"
         aria-controls="swap-requests" ${compatibleOnly?'checked':''}><span class="swap-track" aria-hidden="true"></span></span>
       <span>Apenas pedidos compatíveis com minhas habilidades</span>
-    </label>` : '') +
+    </label>` +
     '<div id="swap-requests" aria-live="polite"></div>';
 
   function renderRequests() {
-    const filtered = !admin && compatibleOnly;
+    const filtered = compatibleOnly;
     const requests = filtered
       ? state.requests.filter(request => qualifiedFor(request.row.role))
       : state.requests;
     const cards = requests.map(request => {
       const row = request.row;
-      const open = request.status === 'open';
+      const expired = request.status === 'open' && row.date < state.today;
+      const open = request.status === 'open' && !expired;
       const offered = request.offers.some(offer=>offer.id===state.user.id);
-      const other = open && !admin && request.owner!==state.user.id && !offered;
+      const other = open && request.owner!==state.user.id && !offered;
       const qualified = qualifiedFor(row.role);
-      const canOffer = other && qualified;
-      return `<article class="card panel stack swap-card"><span class="pill pill--${escape(request.status)}">${status[request.status]}</span>
+      const waiting = open && request.offers.length > 0;
+      const canOffer = other && qualified && !waiting;
+      const canModerate = admin && request.owner !== state.user.id && !offered;
+      const requester = state.users.find(account => account.id === request.owner && account.active);
+      const canDecideOffer = offer => canModerate ||
+        (admin && administrators.has(requester?.role) && offer.id === state.user.id);
+      return `<article class="card panel stack swap-card" data-notification-swap="${escape(request.id)}"><span class="pill pill--${escape(request.status)}">${expired ? 'Encerrado por data' : waiting ? 'Aguardando aprovação' : status[request.status]}</span>
         <h2>${day(row.date)} · ${escape(row.event)}</h2>
-        <div class="line">${icons[row.role]||''} ${escape(row.role)} · ${escape(row.name)}</div>
+        <div class="person-with-avatar line">${avatar(request.owner,row.name)} ${icons[row.role]||''} ${escape(row.role)} · ${escape(row.name)}</div>
         ${request.reason?`<div class="meta line">${escape(request.reason)}</div>`:''}
-        ${request.approved?`<div class="own line">Assumiu: ${escape(request.approved)} · Aprovação: ${escape(request.approved_by)}</div>`:''}
+        ${request.approved?`<div class="own line">Assumiu: ${avatar(request.approved_id,request.approved)} ${escape(request.approved)} · Aprovação: ${escape(request.approved_by)}</div>`:''}
         ${open?request.offers.map(offer=>`<div class="offer"><span class="line">${escape(offer.name)} · Oferta pendente</span>
-          ${admin?`<button class="primary" data-action="approve" data-id="${request.id}" data-offer="${offer.id}">Aprovar</button>`:''}</div>`).join(''):''}
+          ${(admin && state.user.role === 'owner') || canDecideOffer(offer) ? `<button class="primary" data-action="approve" data-id="${request.id}" data-offer="${offer.id}">Aprovar</button>` : ''}
+          ${canDecideOffer(offer) ? `<button data-action="reject_offer" data-id="${request.id}" data-offer="${offer.id}">Recusar oferta</button>` : ''}</div>`).join(''):''}
         <div class="actions">${canOffer?`<button class="primary" data-action="offer" data-id="${request.id}">Oferecer-me</button>`:''}
         ${offered && open ? '<span class="own">Oferta enviada · aguardando aprovação</span>' : ''}
-        ${other&&!qualified?`<span class="meta">Para assumir, você precisa da habilidade ${escape(row.role)}.</span>`:''}
-        ${open&&admin?`<button data-action="reject" data-id="${request.id}">Recusar pedido</button>`:''}</div></article>`;
+        ${other&&!qualified&&!waiting?`<span class="meta">Para assumir, você precisa da habilidade ${escape(row.role)}.</span>`:''}
+        ${open&&canModerate?`<button data-action="reject" data-id="${request.id}">Recusar pedido</button>`:''}</div></article>`;
     }).join('');
     $('#swap-requests').innerHTML = cards ? `<div class="grid">${cards}</div>` : `<p class="card panel meta">${filtered
       ? 'Nenhum pedido compatível com suas habilidades cadastradas.'
@@ -257,57 +758,234 @@ function wall(admin) {
   }
 
   renderRequests();
-  if (!admin) $('#compatible-only').onchange = event => {
+  $('#compatible-only').onchange = event => {
     compatibleOnly = event.currentTarget.checked;
     renderRequests();
   };
   if ($('#request')) bind('request', async data => { await api('request', data); await refresh('Pedido aberto no mural.'); });
 }
 
-function settings() {
-  screen.innerHTML = hero('Configurações','Crie e gerencie o acesso da equipe.') + `
-    <section class="card panel stack"><h2>Criar conta</h2>
-    <form id="account"><label>Nome completo conforme a escala<input name="name" maxlength="120" required></label>
-    <label>Usuário<input name="login" maxlength="100" required></label>
-    <label>Senha inicial<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
-    <label>Perfil<select name="role"><option value="volunteer">Voluntário</option><option value="admin">Administrador</option></select></label>
-    <div><button class="primary">Criar conta</button></div><p class="form-error status error" role="alert"></p></form></section>
-    <section class="card panel stack"><h2>Contas cadastradas</h2>
-    ${state.users.map(u=>`<div class="offer"><span class="line"><b>${escape(u.name)}</b><br>
-    <span class="meta">${escape(u.login)} · ${u.role==='admin'?'Administrador':'Voluntário'} · ${u.active?'Ativo':'Inativo'}</span></span>
-    ${u.id!==state.user.id?`<button data-action="toggle" data-id="${u.id}">${u.active?'Desativar':'Ativar'}</button>`:''}</div>`).join('')}</section>`;
-  const volunteers = state.users.filter(u=>u.role==='volunteer');
-  if (volunteers.length) {
-    screen.insertAdjacentHTML('beforeend', `<section class="card panel stack"><h2>Habilidades dos voluntários</h2>
-      <form id="skills"><label>Voluntário<select name="id">
-      ${volunteers.map(u=>`<option value="${u.id}">${escape(u.name)}</option>`).join('')}</select></label>
-      <div id="skill-options" class="stack"></div><div><button class="primary">Salvar habilidades</button></div><p class="form-error status error" role="alert"></p></form>
-      </section>`);
-    const form = $('#skills');
-    const showSkills = () => {
-      const user = volunteers.find(u=>u.id===form.elements.id.value);
-      $('#skill-options').innerHTML=(state.skills||[]).map(skill=>`<label class="check">
-        <input type="checkbox" name="skill" value="${escape(skill)}"
-        ${(user.skills||[]).some(s=>normalize(s)===normalize(skill))?'checked':''}> ${escape(skill)}</label>`).join('');
-    };
-    form.elements.id.onchange=showSkills;
-    showSkills();
-    bind('skills', async data => {
-      const user = volunteers.find(user => user.id === data.id);
-      const skills = new FormData(form).getAll('skill');
-      await api('skills', {id:data.id, skills});
-      user.skills = skills;
-      if (form.isConnected) showSkills();
-      showToast('Habilidades salvas', 'As alterações de ' + user.name + ' foram salvas.');
+function settings(admin) {
+  const owner = state.user.role === 'owner';
+  const eligible = state.users.filter(u => u.id !== state.user.id && u.active);
+  const roleOptions = (roles, selected) => roles.map(role =>
+    `<option value="${role}" ${role===selected?'selected':''}>${roleNames[role]}</option>`).join('');
+  const heading = hero('Pessoas','Configurações da equipe') +
+    (state.can_bootstrap_owner ? '<section class="card panel stack"><h2>Titularidade</h2><p>Inicialize o Owner com a sua conta administrativa. Depois, você pode transferir a titularidade para a conta vinculada à escala.</p><div><button data-action="bootstrap_owner">Inicializar Owner</button></div></section>' : '') +
+    (owner && eligible.length ? `<section class="card panel stack"><h2>Titularidade</h2>
+     <form id="transfer-owner"><label>Conta ativa<select name="id" required><option value="">Selecione</option>
+     ${eligible.map(u => `<option value="${u.id}">${escape(u.name)} · ${escape(u.login)}</option>`).join('')}</select></label>
+     <div><button>Transferir titularidade</button></div><p class="form-error status error" role="alert"></p></form></section>` : '') 
+  const collator = new Intl.Collator('pt-BR', {sensitivity:'base', numeric:true});
+  const people = [...state.users, ...(state.pending_people || [])].sort((a,b) =>
+    collator.compare(a.name,b.name) || collator.compare(a.login || '',b.login || ''));
+  const pageSize = 10;
+  let peoplePage = 1;
+  const isPending = person => !person.login;
+  const accessStatus = person => isPending(person) ? 'Sem acesso' : person.active ? 'Ativo' : 'Inativo';
+  const allowEdit = person => isPending(person) || owner || person.id === state.user.id ||
+    (admin ? teamRoles.has(person.role) : person.role === 'volunteer');
+  const roleChoices = owner ? ['volunteer','supervisor','admin'] : ['volunteer','supervisor'];
+  screen.innerHTML = heading + `
+    <section class="card panel stack"><h2>Equipe</h2>
+      <div class="tools">
+        <label>Buscar pessoa<input type="search" id="person-search"></label>
+        <label>Situação do acesso<select id="person-status"><option value="">Todas</option><option>Sem acesso</option><option>Ativo</option><option>Inativo</option></select></label>
+        <label>Habilidade<select id="person-skill"><option value="">Todas</option>${state.skills.map(skill => `<option>${escape(skill)}</option>`).join('')}</select></label>
+      </div>
+      ${admin ? '<div><button id="add-account">Criar conta avulsa</button></div>' : ''}
+      <div id="people-list"></div><div id="people-pages"></div>
+    </section>
+    <section class="card panel stack" id="person-card" hidden></section>
+    ${admin ? '<section class="card panel stack"><h2>Vínculos de importação</h2><div id="import-links"></div></section>' : ''}`;
+
+  function listPeople() {
+    const search = normalize($('#person-search').value.trim());
+    const status = $('#person-status').value;
+    const skill = $('#person-skill').value;
+    const filtered = people.filter(person => normalize(person.name).includes(search) &&
+      (!status || accessStatus(person) === status) && (!skill || (person.skills || []).includes(skill)));
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    peoplePage = Math.min(peoplePage, totalPages);
+    const start = (peoplePage - 1) * pageSize;
+    $('#people-list').innerHTML = filtered.slice(start, start + pageSize).map(person => `<div class="offer">
+      <div><b>${escape(person.name)}</b><div class="meta">${accessStatus(person)}
+      ${isPending(person) ? ' · Vínculo pendente' + (person.reviewed ? '' : ' · Cadastro a completar') +
+        (person.requested ? ' · Acesso solicitado' : '') : ' · ' + roleNames[person.role]}</div></div>
+      <button type="button" data-person="${escape(person.id)}">Abrir ficha</button>
+    </div>`).join('') || '<p class="meta">Nenhuma pessoa encontrada.</p>';
+    const pagination = $('#people-pages');
+    pagination.innerHTML = totalPages > 1 ? `<div class="actions" role="group" aria-label="Paginação de pessoas">
+      <button type="button" data-page-step="-1" ${peoplePage === 1 ? 'disabled' : ''}>Anterior</button>
+      <span class="meta" role="status">Página ${peoplePage} de ${totalPages} · ${filtered.length} pessoas</span>
+      <button type="button" data-page-step="1" ${peoplePage === totalPages ? 'disabled' : ''}>Próxima</button>
+    </div>` : '';
+    pagination.querySelectorAll('[data-page-step]').forEach(button => {
+      button.onclick = () => {
+        const step = Number(button.dataset.pageStep);
+        peoplePage += step;
+        listPeople();
+        (pagination.querySelector(`[data-page-step="${step}"]:not(:disabled)`) ||
+          pagination.querySelector('[data-page-step]:not(:disabled)'))?.focus();
+      };
+    });
+    $('#people-list').querySelectorAll('[data-person]').forEach(button => {
+      button.onclick = () => showPerson(button.dataset.person, 'Dados', true);
     });
   }
-  bind('account', async data => {
-    const form = $('#account');
-    await api('account', data);
-    form.reset();
-    showToast('Acesso criado', data.name.trim() + ' já pode entrar no Scalify.');
-    await refresh();
+
+  function accountForm(person) {
+    const card = $('#person-card');
+    card.hidden = false;
+    card.innerHTML = `<h2>${person ? 'Criar acesso para ' + escape(person.name) : 'Criar conta'}</h2>
+      <form id="account">
+      <label>Nome conforme a escala<input name="name" maxlength="120" required ${person ? 'readonly value="' + escape(person.name) + '"' : ''}></label>
+      <label>Usuário<input name="login" maxlength="100" required></label>
+      <label>Senha inicial<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+      <label>Perfil<select name="role">${roleOptions(roleChoices, 'volunteer')}</select></label>
+      <div class="actions"><button class="primary">Criar acesso</button><button type="button" id="cancel-account">Cancelar</button></div>
+      <p class="form-error status error" role="alert"></p></form>`;
+    $('#cancel-account').onclick = () => person ? showPerson(person.id, 'Acesso', true) : card.hidden = true;
+    bind('account', async data => {
+      if (person) data.person_id = person.id;
+      await api('account', data);
+      peopleSelection = '';
+      await refresh();
+      showToast('Acesso criado', data.name.trim() + ' já pode entrar no Scalify.');
+    });
+    card.querySelector('input:not([readonly])').focus();
+  }
+
+  function showPerson(id, tab, moveFocus = false) {
+    const person = people.find(person => person.id === id);
+    if (!person) return;
+    peopleSelection = id;
+    const pending = isPending(person);
+    const editable = allowEdit(person);
+    const card = $('#person-card');
+    card.hidden = false;
+    card.innerHTML = `<h2 tabindex="-1">${escape(person.name)}</h2><div class="actions" aria-label="Seções da ficha">
+      ${['Dados','Habilidades','Acesso'].map(section => `<button type="button" data-section="${section}" ${tab===section?'aria-current="true"':''}>${section}</button>`).join('')}
+      </div><div id="person-section"></div><p class="form-error status error" role="alert"></p>`;
+    card.querySelectorAll('[data-section]').forEach(button => {
+      button.onclick = () => {
+        showPerson(id, button.dataset.section);
+        card.querySelector('[aria-current]').focus();
+      };
+    });
+    const section = $('#person-section');
+    if (tab === 'Dados') {
+      section.innerHTML = `<form id="person-edit"><label>E-mail de contato<input name="email" type="email" maxlength="254" value="${escape(person.email || '')}" ${editable?'':'readonly'}></label>
+        ${pending ? `<label class="check"><input name="reviewed" type="checkbox" ${person.reviewed?'checked':''}>Cadastro revisado</label>` : ''}
+        ${editable ? '<div><button class="primary">Salvar dados</button></div>' : ''}</form>`;
+      if (editable) bind('person-edit', async data => {
+        const payload = {email:data.email, reviewed:Boolean(data.reviewed)};
+        await api(pending ? 'pending_details' : 'person_details', {...payload,id,person_id:id});
+        Object.assign(person,payload);
+        listPeople();
+        showToast('Dados salvos', person.name);
+      });
+    } else if (tab === 'Habilidades') {
+      section.innerHTML = `<form id="person-edit"><div class="stack">${state.skills.map(skill =>
+        `<label class="check"><input name="skills" type="checkbox" value="${escape(skill)}"
+         ${(person.skills || []).includes(skill)?'checked':''} ${editable?'':'disabled'}> ${escape(skill)}</label>`).join('')}</div>
+        ${editable ? '<div><button class="primary">Salvar habilidades</button></div>' : ''}</form>`;
+      if (editable) bind('person-edit', async () => {
+        const skills = new FormData($('#person-edit')).getAll('skills');
+        await api(pending ? 'pending_details' : 'skills',
+          {id,person_id:id,skills});
+        person.skills = skills;
+        listPeople();
+        showToast('Habilidades salvas', person.name);
+      });
+    } else if (pending) {
+      section.innerHTML = `<p>Sem acesso · Vínculo pendente</p>${admin ? `
+        <form id="associate-person"><label>Associar a usuário existente<select name="id" required><option value="">Selecione uma conta ativa</option>
+        ${state.users.filter(user => user.active).map(user => `<option value="${escape(user.id)}">${escape(user.name)} · @${escape(user.login)}</option>`).join('')}</select></label>
+        <div class="actions"><button class="primary">Confirmar associação</button><button type="button" id="create-for-person">Criar novo acesso</button></div></form>` :
+        `<button id="request-access" ${person.requested?'disabled':''}>${person.requested?'Acesso solicitado':'Solicitar acesso ao Admin'}</button>`}`;
+      if (admin) {
+        bind('associate-person', async data => {
+          await api('associate_person', {person_id:id,id:data.id});
+          peopleSelection = '';
+          await refresh('Atribuições vinculadas à conta existente.');
+        });
+        $('#create-for-person').onclick = () => accountForm(person);
+      } else {
+        $('#request-access').onclick = event => run(event.currentTarget, async () => {
+          await api('request_access', {person_id:id});
+          person.requested = true;
+          listPeople();
+          showPerson(id, 'Acesso');
+          showToast('Acesso solicitado', person.name);
+        }, card.querySelector('.form-error'));
+      }
+    } else {
+      section.innerHTML = `<p>@${escape(person.login)} · ${roleNames[person.role]} · ${accessStatus(person)}</p>
+        ${admin && id!==state.user.id && person.role!=='owner' && (owner || teamRoles.has(person.role)) ?
+          `<button data-action="toggle" data-id="${escape(id)}">${person.active?'Desativar':'Ativar'} acesso</button>` : ''}
+        ${owner && id!==state.user.id && person.role!=='owner' ? `<form id="role-form"><label>Perfil<select name="role">
+        ${roleOptions(roleChoices,person.role)}</select></label><div><button>Salvar perfil</button></div></form>` : ''}`;
+      if ($('#role-form')) bind('role-form', async data => {
+        await api('account_role', {id,role:data.role});
+        await refresh('Perfil atualizado.');
+      });
+    }
+    if (moveFocus) card.querySelector('h2').focus();
+  }
+
+  if ($('#transfer-owner')) bind('transfer-owner', async ({id}) => {
+    const target = eligible.find(user => user.id === id);
+    if (!target || !confirm('Transferir a titularidade para ' + target.name + '? Sua conta voltará a ser Administrador.')) return;
+    await api('transfer_owner', {id});
+    await refresh('Titularidade transferida.');
   });
+  if ($('#add-account')) $('#add-account').onclick = () => accountForm();
+  for (const field of ['person-search','person-status','person-skill']) $('#'+field).oninput = () => {
+    peoplePage = 1;
+    listPeople();
+  };
+  listPeople();
+  if (admin) {
+    const links = $('#import-links');
+    const linked = state.linked_people || [];
+    links.innerHTML = linked.map(person => {
+      const current = state.users.find(user => user.id === person.account_id);
+      return `<div class="offer"><div><b>${escape(person.name)}</b><div class="meta">Conta vinculada: ${escape(current ? current.name + ' · @' + current.login : 'indisponível')}</div></div>
+        <button type="button" data-linked="${escape(person.id)}">Editar vínculo</button></div>`;
+    }).join('') || '<p class="meta">Nenhum vínculo manual confirmado.</p>';
+    links.querySelectorAll('[data-linked]').forEach(button => {
+      button.onclick = () => {
+        const person = linked.find(person => person.id === button.dataset.linked);
+        const card = $('#person-card');
+        card.hidden = false;
+        card.innerHTML = `<h2 tabindex="-1">Vínculo de ${escape(person.name)}</h2>
+          <p class="meta">A alteração afeta as atribuições importadas vinculadas a esta conta. Trocas aprovadas são preservadas. Pedidos em aberto das atribuições alteradas serão encerrados.</p>
+          <form id="change-person-link"><label>Vincular a outra conta<select name="id" required><option value="">Selecione</option>
+          ${state.users.filter(user => user.active && user.id !== person.account_id).map(user =>
+            `<option value="${escape(user.id)}">${escape(user.name)} · @${escape(user.login)}</option>`).join('')}</select></label>
+          <div class="actions"><button class="primary">Salvar novo vínculo</button><button type="button" id="undo-person-link">Desfazer vínculo</button></div>
+          <p class="form-error status error" role="alert"></p></form>`;
+        const update = async id => {
+          const result = await api('change_person_link', {person_id:person.id,previous_id:person.account_id,id});
+          peopleSelection = id ? '' : person.id;
+          await refresh((id ? 'Vínculo alterado.' : 'Vínculo desfeito. Cadastro voltou para Sem acesso.') +
+            ' Atribuições atualizadas: ' + result.updated + '.');
+        };
+        bind('change-person-link', async ({id}) => {
+          if (confirm('Salvar o vínculo com a nova conta selecionada?')) await update(id);
+        });
+        $('#undo-person-link').onclick = event => {
+          if (confirm('Desfazer o vínculo? As atribuições afetadas voltam a ficar sem acesso.')) {
+            run(event.currentTarget, () => update(null), card.querySelector('.form-error'));
+          }
+        };
+        card.querySelector('h2').focus();
+      };
+    });
+  }
+  if (peopleSelection) showPerson(peopleSelection, 'Dados');
+
 }
 
 nav.onclick = event => {
@@ -324,14 +1002,199 @@ screen.onclick = event => {
   if (!button) return;
   const {action,id,offer} = button.dataset;
   const messages = {offer:'Oferta enviada para aprovação.',approve:'Troca aprovada e escala atualizada.',
-    reject:'Pedido recusado.',toggle:'Acesso atualizado.'};
+    reject:'Pedido recusado.',reject_offer:'Oferta recusada. O pedido pode receber outra oferta.',toggle:'Acesso atualizado.',bootstrap_owner:'Owner inicializado.'};
   run(button, async () => { await api(action,{id,offer}); await refresh(messages[action]); });
 };
 $('#logout').onclick = event => run(event.currentTarget, async () => {
-  await api('logout',{});
+  await api('logout',{device:localStorage.getItem('scalify.push.device')});
+  localStorage.removeItem('scalify.push.device');
+  $('#notifications-dialog').close();
   hideToast();
   compatibleOnly = false;
   active = 'schedule';
+  peopleSelection = '';
   await refresh();
 });
+const notificationDialog = $('#notifications-dialog');
+let unreadOnly = false;
+
+function updateNotificationCount() {
+  const count = (state.notifications || []).filter(item => !item.read).length;
+  $('#notifications-count').textContent = count > 99 ? '99+' : count;
+  $('#notifications-count').hidden = count === 0;
+  $('#notifications-bell').setAttribute('aria-label', count ? `Notificações, ${count} não lidas` : 'Notificações');
+}
+
+function notificationSwap(item) {
+  if (item.swap_request) return item.swap_request;
+  if (item.title !== 'Troca aprovada') return null;
+  // Avisos antigos não guardavam o ID do pedido. Só vincular quando o registro coincide.
+  const matches = (state.requests || []).filter(request => request.status === 'approved' &&
+    request.row.id === item.row && Math.abs(request.approved_at - item.at) < 5 &&
+    [request.owner, request.approved_id].includes(state.user.id));
+  return matches.length === 1 ? matches[0].id : null;
+}
+
+const notificationClock = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+});
+
+function notificationTime(timestamp) {
+  if (!Number.isFinite(timestamp)) return '';
+  const date = new Date(timestamp * 1000);
+  if (!Number.isFinite(date.getTime())) return '';
+  const parts = Object.fromEntries(notificationClock.formatToParts(date).map(({type,value}) => [type,value]));
+  return `<time class="notification-time meta" datetime="${date.toISOString()}">Aviso em ${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}</time>`;
+}
+
+function notificationSchedule(item, rowsById) {
+  const schedule = item.schedule ?? rowsById.get(item.row);
+  if (!schedule) return '';
+  const [year, month, date] = schedule.date.split('-');
+  return `<p class="notification-schedule"><strong>Escala</strong> <time datetime="${escape(schedule.date)}">${escape(date)}/${escape(month)}/${escape(year)}</time> · ${escape(schedule.event)} · ${escape(schedule.role)}</p>`;
+}
+
+function showNotifications() {
+  const items = (state.notifications || []).filter(item => !unreadOnly || !item.read);
+  $('#notifications-all').setAttribute('aria-pressed', String(!unreadOnly));
+  $('#notifications-unread').setAttribute('aria-pressed', String(unreadOnly));
+  $('#notifications-read').disabled = !(state.notifications || []).some(item => !item.read);
+  const list = $('#notifications-items');
+  const scrollTop = list.scrollTop;
+  const rowsById = new Map((state.rows || []).map(row => [row.id, row]));
+  const markup = items.map(item => `<article class="notification-item">
+    <strong>${escape(item.title)}${item.read ? '' : '<span class="notification-dot" aria-label="Não lida"></span>'}</strong>
+    ${notificationTime(item.at)}
+    ${notificationSchedule(item, rowsById)}
+    <p class="meta">${escape(item.body)}</p>
+    <button type="button" data-notice-id="${escape(item.id)}">${notificationSwap(item) ? 'Ver troca' : item.title === 'Confirmação solicitada' ? 'Ver atribuição' : 'Abrir escala'}</button>
+    ${item.read ? '' : `<button type="button" data-read-id="${escape(item.id)}">Marcar como lida</button>`}
+  </article>`).join('') || '<p class="meta">Nenhuma notificação nesta lista.</p>';
+  if (list.dataset.markup !== markup) {
+    list.innerHTML = markup;
+    list.dataset.markup = markup;
+    list.scrollTop = scrollTop;
+  }
+  $('#notifications-push').textContent = localStorage.getItem('scalify.push.device')
+    ? 'Desativar avisos no dispositivo' : 'Ativar avisos no dispositivo';
+  updateNotificationCount();
+}
+
+async function fetchNotifications() {
+  const account = state.user?.id;
+  if (!account) return;
+  const {items} = await api('notifications');
+  if (state.user?.id !== account) return;
+  state.notifications = items;
+  if (notificationDialog.open) showNotifications();
+  else updateNotificationCount();
+}
+
+$('#notifications-bell').onclick = () => {
+  showNotifications();
+  openScrollableDialog(notificationDialog);
+  fetchNotifications().catch(error => { $('#notifications-status').textContent = error.message; });
+  const device = localStorage.getItem('scalify.push.device');
+  const account = state.user.id;
+  if (device) api('push_device', {device}).then(({enabled}) => {
+    if (state.user?.id !== account || localStorage.getItem('scalify.push.device') !== device) return;
+    if (!enabled) localStorage.removeItem('scalify.push.device');
+    if (notificationDialog.open) showNotifications();
+  }).catch(() => {});
+};
+$('#notifications-close').onclick = () => notificationDialog.close();
+$('#notifications-all').onclick = () => { unreadOnly = false; showNotifications(); };
+$('#notifications-unread').onclick = () => { unreadOnly = true; showNotifications(); };
+$('#notifications-read').onclick = event => run(event.currentTarget, async () => {
+  await api('notification_read', {id:'all'});
+  await fetchNotifications();
+}, $('#notifications-status'));
+$('#notifications-items').onclick = event => {
+  const button = event.target.closest('[data-notice-id],[data-read-id]');
+  if (!button) return;
+  const id = button.dataset.noticeId || button.dataset.readId;
+  const item = state.notifications.find(entry => entry.id === id);
+  if (!item) return;
+  run(button, async () => {
+    await api('notification_read', {id});
+    if (button.dataset.readId) {
+      await fetchNotifications();
+      return;
+    }
+    const swap = notificationSwap(item);
+    const closed = new Promise(resolve => notificationDialog.addEventListener('close', resolve, {once:true}));
+    notificationDialog.close();
+    await closed;
+    active = swap ? 'wall' : 'schedule';
+    if (swap) compatibleOnly = false;
+    await refresh();
+    let anchor;
+    if (swap) {
+      anchor = document.querySelector(`[data-notification-swap="${CSS.escape(swap)}"]`);
+    } else {
+      const row = state.rows.find(entry => entry.id === item.row);
+      if (row) {
+        $('#month').value = row.date.slice(0,7);
+        if (row.date < state.today) {
+          $('#show-past').checked = true;
+          notice('As escalas passadas foram reexibidas para abrir esta atribuição.');
+        }
+        $('#month').dispatchEvent(new Event('input'));
+        anchor = document.querySelector(`[data-notification-row="${CSS.escape(row.id)}"]`);
+      }
+    }
+    if (!anchor) {
+      notice(swap ? 'O pedido de troca deste aviso está indisponível.' : 'A atribuição deste aviso está indisponível.');
+      return;
+    }
+    anchor.classList.add('notification-target');
+    if (!swap) anchor.closest('.schedule-card')?.classList.add('notification-target-card');
+    anchor.tabIndex = -1;
+    anchor.focus({preventScroll:true});
+    anchor.scrollIntoView({block:'center'});
+  }, $('#notifications-status'));
+};
+$('#notifications-push').onclick = event => run(event.currentTarget, async () => {
+  const saved = localStorage.getItem('scalify.push.device');
+  if (saved) {
+    await api('push_unsubscribe',{device:saved});
+    localStorage.removeItem('scalify.push.device');
+    showNotifications();
+    return;
+  }
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window))
+    throw new Error('Avisos indisponíveis neste navegador. No iPhone, abra o Scalify pela Tela de Início.');
+  // Safari exige que o pedido de permissão comece no clique.
+  if (await Notification.requestPermission() !== 'granted')
+    throw new Error('Notificações bloqueadas. Permita notificações para o Scalify nas configurações do Chrome e do Android.');
+  const {key} = await api('push_config',{});
+  const registration = await navigator.serviceWorker.getRegistration();
+  if (!registration?.active)
+    throw new Error('O serviço de notificações ainda não está pronto. Feche e abra o Scalify e tente novamente.');
+  const bytes = Uint8Array.from(atob(key.replace(/-/g,'+').replace(/_/g,'/') + '='.repeat((4-key.length%4)%4)), c => c.charCodeAt(0));
+  let subscription = await registration.pushManager.getSubscription();
+  if (subscription) {
+    const existingKey = new Uint8Array(subscription.options.applicationServerKey || []);
+    if (existingKey.length !== bytes.length || !existingKey.every((value, index) => value === bytes[index])) {
+      await subscription.unsubscribe();
+      subscription = null;
+    }
+  }
+  if (!subscription) {
+    try {
+      subscription = await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
+    } catch (error) {
+      throw new Error(`O Chrome não conseguiu registrar o push (${error.name}). Confira a conexão e as permissões de notificação.`);
+    }
+  }
+  const {device} = await api('push_subscribe',subscription.toJSON());
+  localStorage.setItem('scalify.push.device',device);
+  showNotifications();
+  $('#notifications-status').textContent = 'Avisos ativados. Enfileiramos um push de teste para este dispositivo.';
+}, $('#notifications-status'));
+setInterval(() => {
+  if (!document.hidden) fetchNotifications().catch(() => {});
+}, 30000);
+
 refresh().catch(error => notice(error.message, true));

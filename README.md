@@ -1,5 +1,9 @@
 # Scalify no Coolify
 
+![Logotipo Scalify](scalify-logo-01.svg)
+
+O [ícone da aplicação](scalify-icone-01.svg) aparece no cabeçalho e na aba do navegador.
+
 O Scalify usa o mesmo Supabase já migrado. O container exige que a instalação exista em `verbo_janga.estado` antes de iniciar, para reutilizar as contas, escalas, habilidades e trocas atuais.
 
 ## Coolify

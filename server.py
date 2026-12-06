@@ -7,18 +7,30 @@ import json
 import os
 import re
 import secrets
+from urllib.parse import urlsplit
 import sqlite3
 import unicodedata
 from contextlib import closing
 from datetime import date, datetime
+from difflib import get_close_matches
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import avatar_store
+import notifications
 
 ROOT = Path(__file__).resolve().parent
 COOKIE = 'vj_session'
 ROLES = ('Redação', 'Foto', 'Vídeo', 'Vídeo Reels', 'Vídeo TV', 'Designer', 'Supervisão')
-ASSETS = {'/': ('index.html', 'text/html'), '/style.css': ('style.css', 'text/css'),
+ASSETS = {'/scalify-icone-01.svg': ('scalify-icone-01.svg', 'image/svg+xml'),
+          '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
+          '/pwa.js': ('pwa.js', 'text/javascript'),
+          '/sw.js': ('sw.js', 'text/javascript'),
+          '/scalify-192.png': ('scalify-192.png', 'image/png'),
+          '/scalify-512.png': ('scalify-512.png', 'image/png'),
+          '/': ('index.html', 'text/html'), '/style.css': ('style.css', 'text/css'),
           '/app.js': ('app.js', 'text/javascript')}
 
 
@@ -41,11 +53,20 @@ def password_hash(password, salt):
     return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex()
 
 
+ADMIN_ROLES = {'owner', 'admin'}
+TEAM_ROLES = {'volunteer', 'supervisor'}
+
+
+def assigned_account(users, name):
+    matches = [u['id'] for u in users if normalize(u['name']) == normalize(name)]
+    return matches[0] if len(matches) == 1 else None
+
+
 def account(name, login, password, role):
     name, login = clean(name), clean(login).casefold()
     if not name or len(name) > 120 or not re.fullmatch(r'[\w.@+-]{2,100}', login):
         raise Problem('Informe nome completo e um usuário válido.')
-    if not 8 <= len(password) <= 128 or role not in ('admin', 'volunteer'):
+    if not 8 <= len(password) <= 128 or role not in ADMIN_ROLES | TEAM_ROLES:
         raise Problem('Use uma senha de 8 a 128 caracteres e selecione o perfil.')
     salt = secrets.token_hex(16)
     return dict(id=secrets.token_hex(12), name=name, login=login, role=role, active=True,
@@ -72,7 +93,7 @@ def text_rows(text):
     if not lines:
         return []
     if all(line.startswith('|') for line in lines):
-        return [[cell.strip() for cell in line.strip('|').split('|')] for line in lines
+        return [[re.sub(r'^\*\*(.*?)\*\*$', r'\1', cell.strip()) for cell in line.strip('|').split('|')] for line in lines
                 if not re.fullmatch(r'[|\s:\-]+', line)]
     for delimiter in ('\t', ';', ','):
         if delimiter in lines[0]:
@@ -138,12 +159,10 @@ def validate(rows, users):
                {'funcao', 'subdepartamento'}, {'voluntario', 'nome', 'pessoa'})
     columns = [next((i for i, value in enumerate(rows[0]) if normalize(value) in options), None)
                for options in aliases]
-    has_header = any(index is not None for index in columns)
+    has_header = columns[0] is not None
     if has_header and None in columns:
         raise Problem('Use os cabeçalhos Data, Turno, Função (ou Subdepartamento) e Voluntário.')
     roles = {normalize(role): role for role in ROLES}
-    accounts = {normalize(user['name']): user['id'] for user in users
-                if user['role'] == 'volunteer' and user['active']}
     result, seen, errors = [], set(), []
     for number, values in enumerate(rows[has_header:], 1 + has_header):
         if not any(clean(value) for value in values):
@@ -168,7 +187,7 @@ def validate(rows, users):
             continue
         seen.add(key)
         result.append(dict(date=day, event=event, role=role, name=name,
-                           owner=accounts.get(normalize(name))))
+                           owner=assigned_account(users, name)))
     if errors:
         raise Problem('Verifique os campos ou duplicidades nas linhas ' +
                       ', '.join(map(str, errors[:12])) + '.')
@@ -188,9 +207,11 @@ def initialize(db, demo):
 
 def new_state(demo):
     if demo:
-        users = [account('Admin de teste', 'admin', 'teste1234', 'admin'),
-                 account('Rebeca Pimentel', 'rebeca', 'teste1234', 'volunteer'),
-                 account('Cassia Angela', 'cassia', 'teste1234', 'volunteer')]
+        from getpass import getpass
+        demo_password = os.environ.get('SCALIFY_DEMO_PASSWORD') or getpass('Senha das contas de demonstração: ')
+        users = [account('Admin de teste', 'admin', demo_password, 'admin'),
+                 account('Rebeca Pimentel', 'rebeca', demo_password, 'volunteer'),
+                 account('Cassia Angela', 'cassia', demo_password, 'volunteer')]
         source = json.loads((ROOT / 'sample.json').read_text(encoding='utf-8'))
         rows = validate([[r['date'], r['event'], r['role'], r['name']] for r in source], users)
         for row in rows:
@@ -201,6 +222,291 @@ def new_state(demo):
                          getpass('Senha inicial: '), 'admin')]
         rows = []
     return dict(users=users, rows=rows, requests=[], sessions={}, drafts={}, demo=demo)
+
+
+def import_person_id(name):
+    return hashlib.sha256(normalize(name).encode()).hexdigest()
+
+
+def import_people(state, rows):
+    people = dict(state.get('import_people', {}))
+    for row in rows:
+        if not row['owner']:
+            key = import_person_id(row['name'])
+            people.setdefault(key, {'id': key, 'name': row['name'], 'account_id': None})
+    return people
+
+
+def assignment_key(row):
+    return [row[key] for key in ('date', 'event', 'role', 'name')]
+
+
+def import_key(row):
+    return (row['date'], *(normalize(row[key]) for key in ('event', 'role', 'name')))
+
+
+def import_plan(incoming, rows, requests, today):
+    by_id = {row['id']: row for row in rows}
+    published, originals, slots = {}, {}, {}
+    for row in rows:
+        key = import_key(row)
+        published[key] = row
+        slots.setdefault(key[:3], []).append(row)
+        if source := row.get('manual_source'):
+            originals[(source[0], *(normalize(value) for value in source[1:]))] = row
+    for request in requests:
+        if request['status'] == 'approved' and request['row']['id'] in by_id:
+            originals[import_key(request['row'])] = by_id[request['row']['id']]
+    plan = []
+    for row in incoming:
+        key = import_key(row)
+        if row['date'] < today:
+            plan.append(dict(row, kind='past'))
+            continue
+        candidates = slots.get(key[:3], [])
+        current = published.get(key) or originals.get(key) or next(
+            (candidate for candidate in candidates if row['owner'] and candidate['owner'] == row['owner']), None)
+        if current:
+            plan.append(dict(row, kind='same', current_id=current['id'], current=current['name'], cancelled=bool(current.get('cancelled'))))
+        elif candidates:
+            plan.append(dict(row, kind='conflict', targets=[
+                {k: candidate[k] for k in ('id', 'name')}
+                | {'cancelled': bool(candidate.get('cancelled')), 'confirmed': bool(candidate.get('confirmation'))}
+                for candidate in candidates]))
+        else:
+            plan.append(dict(row, kind='new'))
+    return plan
+
+
+def apply_import(state, plan, decisions, actor):
+    if not isinstance(decisions, dict):
+        raise Problem('Confira as decisões da prévia.')
+    if set(decisions) - {str(i) for i, row in enumerate(plan) if row['kind'] == 'conflict'}:
+        raise Problem('Revise as divergências antes de publicar.', 409)
+    rows = state['rows']
+    existing = {row['id']: row for row in rows}
+    replacements, additions, changes = {}, [], []
+    for index, entry in enumerate(plan):
+        kind = entry['kind']
+        if kind in ('past', 'same'):
+            continue
+        decision = decisions.get(str(index), 'keep') if kind == 'conflict' else 'add'
+        if decision == 'keep':
+            continue
+        row = {key: entry[key] for key in ('date', 'event', 'role', 'name', 'owner')}
+        if decision == 'add':
+            additions.append(dict(row, id=secrets.token_hex(12)))
+            continue
+        if decision not in {target['id'] for target in entry['targets']} or decision in replacements:
+            raise Problem('Escolha uma atribuição diferente para cada substituição.')
+        previous = existing[decision]
+        replacement = dict(previous)
+        replacement.setdefault('manual_source', assignment_key(previous))
+        assign(replacement, row['owner'], row['name'])
+        replacements[decision] = replacement
+        changes.append(dict(id=decision, previous=previous['owner'], previous_name=previous['name'],
+                            account_id=row['owner'], name=row['name']))
+    if not replacements and not additions:
+        return dict(added=0, replaced=0)
+    updated = [replacements.get(row['id'], row) for row in rows] + additions
+    changed = set(replacements) | {row['id'] for row in additions}
+    identities = {}
+    for row in updated:
+        slot = import_key(row)[:3]
+        keys = [slot + ('name', normalize(row['name']))]
+        if row['owner']:
+            keys.append(slot + ('owner', row['owner']))
+        for key in keys:
+            ids = identities.setdefault(key, [])
+            if ids and (row['id'] in changed or any(i in changed for i in ids)):
+                raise Problem('A revisão deixaria a mesma pessoa duas vezes na mesma função e turno.', 409)
+            ids.append(row['id'])
+    state['rows'] = updated
+    state['revision'] = state.get('revision', 0) + 1
+    if changes:
+        state.setdefault('assignment_edits', []).append(dict(
+            actor=actor, at=datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat(),
+            source='import', changes=changes))
+        for request in state['requests']:
+            if request['status'] == 'open' and request['row']['id'] in replacements:
+                request['status'] = 'outdated'
+    return dict(added=len(additions), replaced=len(replacements))
+
+
+def assignment_version(row):
+    return row.get('assignment_version', row['id'])
+
+
+def assign(row, account_id, name):
+    if (row['owner'], row['name']) != (account_id, name):
+        row.update(owner=account_id, name=name, assignment_version=secrets.token_hex(12))
+        row.pop('confirmation', None)
+
+
+def direct_review_issue(item, rows, today):
+    command = item['command']
+    pairs = [('id', 'version'), ('swap_id', 'swap_version')] if command.get('swap_id') else [('id', 'version')]
+    for id_key, version_key in pairs:
+        row = rows.get(command.get(id_key))
+        if not row:
+            return 'Uma atribuição foi removida da escala.'
+        if row.get('cancelled'):
+            return 'Uma atividade foi cancelada.'
+        if row['date'] < today:
+            return 'A data de uma atribuição já passou.'
+        if assignment_version(row) != command.get(version_key):
+            return 'Uma atribuição foi alterada depois do pedido.'
+    return None
+
+
+def visible_direct_reviews(state, user, admin, today):
+    rows = {row['id']: row for row in state['rows']}
+    result = []
+    for item in state.get('direct_reviews', []):
+        if not admin and item['requester'] != user['id']:
+            continue
+        entry = {key: value for key, value in item.items() if key != 'command'}
+        if item['status'] == 'pending':
+            reason = direct_review_issue(item, rows, today)
+            if reason:
+                entry.update(status='outdated', reason=reason)
+        result.append(entry)
+    return result
+
+
+def edit_assignments(state, user, data, today, approver=None):
+    rows = {row['id']: row for row in state['rows']}
+    row = rows.get(data.get('id'))
+    if not row or assignment_version(row) != data.get('version'):
+        raise Problem('A atribuição mudou. Atualize a página e tente novamente.', 409)
+    if row.get('cancelled'):
+        raise Problem('Reative esta atividade antes de editar a atribuição.', 409)
+    if row['date'] < today:
+        raise Problem('Só é possível editar atribuições de hoje ou de datas futuras.', 409)
+    other_id = data.get('swap_id')
+    if other_id:
+        other = rows.get(other_id)
+        if not other or other is row or assignment_version(other) != data.get('swap_version'):
+            raise Problem('A outra atribuição mudou. Atualize a página e tente novamente.', 409)
+        if other.get('cancelled'):
+            raise Problem('A outra atividade foi cancelada.', 409)
+        if other['date'] < today:
+            raise Problem('Só é possível trocar atribuições de hoje ou de datas futuras.', 409)
+        if row['owner'] == other['owner']:
+            raise Problem('Selecione duas pessoas diferentes.', 409)
+        changes = [(row, other['owner'], other['name']), (other, row['owner'], row['name'])]
+    else:
+        target = next((u for u in state['users'] if u['active'] and u['id'] == data.get('account_id')), None)
+        if not target:
+            raise Problem('Selecione uma conta ativa.')
+        changes = [(row, target['id'], target['name'])]
+    active_accounts = {u['id']: u for u in state['users'] if u['active']}
+    for assignment, account_id, _ in changes:
+        candidate = active_accounts.get(account_id)
+        if not candidate or normalize(assignment['role']) not in {normalize(skill) for skill in candidate.get('skills', [])}:
+            raise Problem('Cada voluntário precisa estar ativo e ter a habilidade exigida pela função que vai assumir.', 409)
+    changed_ids = {r['id'] for r, _, _ in changes}
+    occupied = {(r['date'], normalize(r['event']), normalize(r['role']), r['owner'])
+                for r in rows.values() if r['id'] not in changed_ids and not r.get('cancelled')}
+    for r, account_id, _ in changes:
+        slot = (r['date'], normalize(r['event']), normalize(r['role']), account_id)
+        if slot in occupied:
+            raise Problem('Este voluntário já está nesta função no mesmo culto.', 409)
+        occupied.add(slot)
+    involved = any(user['id'] in (r['owner'], account_id) for r, account_id, _ in changes)
+    if involved and not approver:
+        queue = state.setdefault('direct_reviews', [])
+        command = {key: data.get(key) for key in ('id', 'version', 'swap_id', 'swap_version', 'account_id')}
+        if any(item['status'] == 'pending' and item['command'] == command for item in queue):
+            raise Problem('Esta alteração já aguarda aprovação.', 409)
+        queue.append(dict(id=secrets.token_hex(12), requester=user['id'], requested_by=user['name'],
+                          command=command, status='pending',
+                          changes=[dict(date=r['date'], event=r['event'], role=r['role'],
+                                        before=r['name'], after=name) for r, _, name in changes]))
+        return {'pending': True}
+    edited = []
+    for r, account_id, name in changes:
+        if (r['owner'], r['name']) == (account_id, name):
+            continue
+        r.setdefault('manual_source', assignment_key(r))
+        edited.append(dict(id=r['id'], date=r['date'], event=r['event'], role=r['role'],
+                           previous=r['owner'], previous_name=r['name'], account_id=account_id, name=name))
+        assign(r, account_id, name)
+    if edited:
+        state.setdefault('assignment_edits', []).append(dict(
+            actor=user['id'], approved_by=approver, at=datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat(), changes=edited))
+        state['revision'] = state.get('revision', 0) + 1
+        edited_ids = {item['id'] for item in edited}
+        for request in state['requests']:
+            if request['status'] == 'open' and request['row']['id'] in edited_ids:
+                request['status'] = 'outdated'
+    return {}
+
+
+def change_activity_status(state, user, data, today, cancel):
+    row = next((r for r in state['rows'] if r['id'] == data.get('id')), None)
+    if not row or assignment_version(row) != data.get('version'):
+        raise Problem('A atividade mudou. Atualize a página e tente novamente.', 409)
+    if row['date'] < today:
+        raise Problem('Só é possível alterar atividades de hoje ou de datas futuras.', 409)
+    if bool(row.get('cancelled')) == cancel:
+        return
+    if not cancel and row['owner'] and any(
+        other is not row and not other.get('cancelled') and other['owner'] == row['owner']
+        and other['date'] == row['date'] and normalize(other['event']) == normalize(row['event'])
+        and normalize(other['role']) == normalize(row['role']) for other in state['rows']
+    ):
+        raise Problem('Este voluntário já está nesta função no mesmo culto.', 409)
+    at = datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat()
+    row.setdefault('manual_source', assignment_key(row))
+    row['assignment_version'] = secrets.token_hex(12)
+    row.pop('confirmation', None)
+    if cancel:
+        row['cancelled'] = True
+        for request in state['requests']:
+            if request['status'] == 'open' and request['row']['id'] == row['id']:
+                request['status'] = 'cancelled'
+    else:
+        row.pop('cancelled', None)
+    state.setdefault('activity_status_changes', []).append(dict(
+        id=row['id'], date=row['date'], event=row['event'], role=row['role'], actor=user['id'],
+        at=at, action='cancelled' if cancel else 'restored'))
+    state['revision'] = state.get('revision', 0) + 1
+
+
+def resolve_person(person, target, rows):
+    person['account_id'] = target['id']
+    person['requested'] = False
+    target['skills'] = list(dict.fromkeys([*target.get('skills', []), *person.get('skills', [])]))
+    if not target.get('email') and person.get('email'):
+        target['email'] = person['email']
+    for row in rows:
+        if not row['owner'] and import_person_id(row['name']) == person['id']:
+            assign(row, target['id'], row['name'])
+
+
+def import_review(rows, people, users):
+    names = {}
+    for user in users:
+        if user['active']:
+            names.setdefault(normalize(user['name']), []).append(public(user))
+    pending = {}
+    for row in rows:
+        key = import_person_id(row['name'])
+        record = people.get(key)
+        if row['owner'] or (record and record['account_id']):
+            continue
+        matches = get_close_matches(normalize(row['name']), names, n=3, cutoff=.65)
+        pending.setdefault(key, {'name': row['name'], 'suggestions': [
+            u['name'] + ' (@' + u['login'] + ')' for match in matches for u in names[match]
+        ][:3]})
+    return list(pending.values())
+
+
+def release_notes():
+    markdown = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
+    return [dict(version=entry[0], notes=[line[2:] for line in entry[1].splitlines() if line.startswith('- ')])
+            for entry in re.findall(r'^## (\d+\.\d+\.\d+)\s*\n(.*?)(?=^## |\Z)', markdown, re.M | re.S)]
 
 
 def action(path, data, state, token):
@@ -216,6 +522,11 @@ def action(path, data, state, token):
         if not candidate or not secrets.compare_digest(candidate['hash'],
                 password_hash(str(data.get('password', ''))[:128], candidate['salt'])):
             raise Problem('Usuário ou senha inválidos.', 401)
+        previous_device = data.get('device')
+        if isinstance(previous_device, str):
+            devices = state.get('push_devices', {})
+            if previous_device in devices and devices[previous_device]['account'] != candidate['id']:
+                del devices[previous_device]
         for key in list(sessions):
             if sessions[key]['expires'] <= now or key == token:
                 del sessions[key]
@@ -227,29 +538,228 @@ def action(path, data, state, token):
         return {'user': None, 'demo': state['demo']}, None
     if not user:
         raise Problem('Entre novamente para continuar.', 401)
-    admin = user['role'] == 'admin'
+    owner = user['role'] == 'owner'
+    admin = user['role'] in ADMIN_ROLES
+    supervisor = user['role'] == 'supervisor'
+    can_bootstrap_owner = (user['role'] == 'admin'
+        and not any(u['role'] == 'owner' for u in users)
+        and sum(u['role'] == 'admin' and u['active'] for u in users) == 1)
+    people = import_people(state, rows) if admin or supervisor else {}
+    today = datetime.now(ZoneInfo('America/Sao_Paulo')).date().isoformat()
     if path == 'state':
-        return dict(user=public(user), rows=rows, requests=requests,
-                    users=[public(u) for u in users] if admin else [], skills=list(dict.fromkeys([*ROLES, *(r['role'] for r in rows), *(skill for u in users for skill in u.get('skills', []))]))), None
+        return dict(user=public(user), notifications=notifications.inbox(state, user['id']), rows=rows, requests=requests, today=today,
+                    avatars={u['id']: u['avatar'] for u in users if u['active'] and u.get('avatar')},
+                    avatars_enabled=bool(avatar_store.credentials()[1]), releases=release_notes(), seen_release=user.get('seen_release'),
+                    direct_reviews=visible_direct_reviews(state, user, admin, today),
+                    assignment_accounts=[{'id': u['id'], 'name': u['name'], 'skills': u.get('skills', [])} for u in users if u['active']]
+                    if admin or supervisor else [],
+                    users=[public(u) | {'email': u.get('email', '')} for u in users if admin or (supervisor and (u['id'] == user['id'] or u['role'] == 'volunteer'))] if admin or supervisor else [],
+                    can_bootstrap_owner=can_bootstrap_owner,
+                    pending_people=[person for person in people.values() if not person['account_id']],
+                    linked_people=[person for person in people.values() if person['account_id']] if admin else [],
+                    skills=list(dict.fromkeys([*ROLES, *(r['role'] for r in rows), *(skill for u in users for skill in u.get('skills', []))]))), None
+    if path == 'avatar':
+        target = next((u for u in users if u['active'] and u['id'] == data.get('id')), None)
+        if not target or not target.get('avatar'):
+            raise Problem('Foto indisponível.', 404)
+        return target['avatar'], None
+    if path == 'set_avatar':
+        if not avatar_store.credentials()[1]:
+            raise Problem('O armazenamento de fotos ainda não está configurado.', 503)
+        previous = user.get('avatar')
+        if data.get('remove') is True:
+            user.pop('avatar', None)
+        else:
+            try:
+                content = avatar_store.prepare_image(data.get('image'))
+            except ValueError as error:
+                raise Problem(str(error)) from error
+            name = user['id'] + '/' + secrets.token_hex(16) + '.jpg'
+            avatar_store.storage_request('POST', avatar_store.object_path(name), content)
+            user['avatar'] = name
+        return {'previous': previous}, None
+    if path == 'see_release':
+        current = release_notes()[0]['version']
+        if data.get('version') != current:
+            raise Problem('Atualize a página para ver a versão atual.', 409)
+        user['seen_release'] = current
+        return {}, None
+    if path == 'notifications':
+        return {'items': notifications.inbox(state, user['id'])}, None
+    if path == 'notification_read':
+        for item in notifications.inbox(state, user['id']):
+            if data.get('id') in (item['id'], 'all'):
+                item['read'] = True
+        return {}, None
+    if path == 'push_device':
+        device = data.get('device')
+        enabled = isinstance(device, str) and state.get('push_devices', {}).get(device, {}).get('account') == user['id']
+        return {'enabled': enabled}, None
+    if path == 'push_config':
+        return {'key': notifications.keypair(state)['public']}, None
+    if path == 'push_subscribe':
+        notifications.keypair(state)
+        return {'device': notifications.subscribe(state, user['id'], data)}, None
+    if path == 'push_unsubscribe':
+        notifications.unsubscribe(state, user['id'], data.get('device'))
+        return {}, None
     if path == 'logout':
+        notifications.unsubscribe(state, user['id'], data.get('device'))
         del sessions[token]
         state['drafts'].pop(token, None)
         return {}, ''
-    if path in ('account', 'toggle', 'preview', 'publish', 'approve', 'reject', 'skills') and not admin:
+    if path in ('account', 'toggle', 'preview', 'publish', 'approve', 'reject', 'reject_offer', 'associate_person', 'change_person_link') and not admin:
         raise Problem('Esta ação é exclusiva de administradores.', 403)
-    if path == 'account':
-        new = account(data['name'], data['login'], data['password'], data['role'])
+    if path in ('skills', 'person_details', 'pending_details', 'request_access') and not (admin or supervisor):
+        raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
+    if path == 'edit_assignment':
+        if not (admin or supervisor):
+            raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
+        return edit_assignments(state, user, data, today), None
+    elif path == 'review_direct_change':
+        if not admin:
+            raise Problem('Esta decisão é exclusiva de Admin ou Owner.', 403)
+        item = next((entry for entry in state.get('direct_reviews', [])
+                     if entry['id'] == data.get('id') and entry['status'] == 'pending'), None)
+        if not item:
+            raise Problem('Este pedido já foi decidido ou não existe.', 409)
+        if item['requester'] == user['id'] and (not owner or data.get('decision') != 'approved'):
+            raise Problem('Outro Admin ou Owner precisa decidir sobre este pedido.', 403)
+        decision = data.get('decision')
+        if decision not in ('approved', 'rejected'):
+            raise Problem('Selecione uma decisão válida.')
+        reason = direct_review_issue(item, {row['id']: row for row in rows}, today)
+        if reason:
+            item.update(status='outdated', reason=reason)
+            return {'status': 'outdated'}, None
+        if decision == 'approved':
+            requester = next((u for u in users if u['id'] == item['requester'] and u['active']
+                              and u['role'] in ADMIN_ROLES | {'supervisor'}), None)
+            if not requester:
+                raise Problem('O solicitante não possui mais acesso administrativo.', 409)
+            edit_assignments(state, requester, item['command'], today, approver=user['id'])
+        item.update(status=decision, decided_by=user['id'], decided_at=now)
+        return {'status': decision}, None
+    elif path in ('cancel_assignment', 'restore_assignment'):
+        if not (admin or supervisor):
+            raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
+        change_activity_status(state, user, data, today, path == 'cancel_assignment')
+    elif path == 'confirm_assignment':
+        row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
+        if not row:
+            raise Problem('Você só pode confirmar suas próprias atribuições.', 403)
+        if assignment_version(row) != data.get('version'):
+            raise Problem('A atribuição mudou. Atualize a página e confira a escala.', 409)
+        if row.get('cancelled'):
+            raise Problem('Esta atividade foi cancelada.', 409)
+        if row['date'] < today:
+            raise Problem('A confirmação de escalas passadas foi encerrada.', 409)
+        row.setdefault('confirmation', dict(
+            account_id=user['id'], at=datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat()))
+    elif path == 'change_person_link':
+        person = people.get(data.get('person_id'))
+        previous = data.get('previous_id')
+        if not person or not previous or person['account_id'] != previous:
+            raise Problem('O vínculo mudou. Atualize a página e tente novamente.', 409)
+        new_id = data.get('id')
+        target = next((u for u in users if u['id'] == new_id and u['active']), None)
+        if new_id and (not target or new_id == previous):
+            raise Problem('Selecione outra conta ativa.')
+        approved_rows = {request['row']['id'] for request in requests if request['status'] == 'approved'}
+        affected = [row for row in rows if row['owner'] == previous
+                    and 'manual_source' not in row and row['id'] not in approved_rows and import_person_id(row['name']) == person['id']]
+        if target:
+            assignments = {(row['date'], normalize(row['event']), normalize(row['role']))
+                           for row in rows if row['owner'] == new_id}
+            for row in affected:
+                key = (row['date'], normalize(row['event']), normalize(row['role']))
+                if key in assignments:
+                    raise Problem('A conta selecionada já tem a mesma função no turno. Revise a escala antes de trocar o vínculo.', 409)
+                assignments.add(key)
+        for row in affected:
+            assign(row, new_id or None, row['name'])
+        affected_ids = {row['id'] for row in affected}
+        for request in requests:
+            if request['status'] == 'open' and request['row']['id'] in affected_ids:
+                request['status'] = 'outdated'
+        person['account_id'] = new_id or None
+        state['import_people'] = people
+        state['revision'] = state.get('revision', 0) + 1
+        return {'updated': len(affected)}, None
+    elif path in ('associate_person', 'pending_details', 'request_access'):
+        person = people.get(data.get('person_id'))
+        if not person or person['account_id']:
+            raise Problem('Esta pendência já foi resolvida ou não existe.', 409)
+        if path == 'associate_person':
+            target = next((u for u in users if u['id'] == data.get('id') and u['active']), None)
+            if not target:
+                raise Problem('Selecione uma conta ativa.')
+            resolve_person(person, target, rows)
+            state['revision'] = state.get('revision', 0) + 1
+        elif path == 'request_access':
+            person['requested'] = True
+        else:
+            if 'email' in data:
+                email = clean(data['email'])
+                if len(email) > 254 or (email and not re.fullmatch(r'[^\s@]+@[^\s@]+', email)):
+                    raise Problem('Informe um e-mail válido.')
+                person.update(email=email, reviewed=bool(data.get('reviewed')))
+            elif 'skills' in data:
+                skills = data['skills']
+                available = {normalize(role): role for role in (*ROLES, *(r['role'] for r in rows))}
+                available.update({normalize(role): role for u in users for role in u.get('skills', [])})
+                if not isinstance(skills, list) or any(normalize(skill) not in available for skill in skills):
+                    raise Problem('Selecione habilidades válidas.')
+                person['skills'] = list(dict.fromkeys(available[normalize(skill)] for skill in skills))
+            else:
+                raise Problem('Informe os dados ou as habilidades.')
+        state['import_people'] = people
+    elif path == 'bootstrap_owner':
+        if not can_bootstrap_owner:
+            raise Problem('A inicialização requer o único administrador ativo de uma instalação sem Owner.', 403)
+        user['role'] = 'owner'
+    elif path == 'transfer_owner':
+        target = next((u for u in users if u['id'] == data.get('id') and u['active']
+                       and u['id'] != user['id']), None)
+        if not owner or not target:
+            raise Problem('Selecione uma conta ativa para transferir a titularidade.', 403)
+        target['role'] = 'owner'
+        user['role'] = 'admin'
+    elif path == 'account_role':
+        target = next((u for u in users if u['id'] == data.get('id') and u['id'] != user['id']), None)
+        role = data.get('role')
+        if not owner or not target or target['role'] == 'owner' or role not in TEAM_ROLES | {'admin'}:
+            raise Problem('Somente o Owner pode alterar este perfil.', 403)
+        target['role'] = role
+    elif path == 'account':
+        if data.get('role') not in TEAM_ROLES | ({'admin'} if owner else set()):
+            raise Problem('Você não pode conceder esse perfil.', 403)
+        person = people.get(data.get('person_id'))
+        if data.get('person_id') and (not person or person['account_id']):
+            raise Problem('Esta pendência já foi resolvida ou não existe.', 409)
+        new = account(person['name'] if person else data['name'], data['login'], data['password'], data['role'])
         if any(u['login'] == new['login'] for u in users):
             raise Problem('Este usuário já existe.')
-        if new['role'] == 'volunteer' and any(u['role'] == 'volunteer' and
-                normalize(u['name']) == normalize(new['name']) for u in users):
-            raise Problem('Já existe uma conta de voluntário com este nome.')
+        if any(normalize(u['name']) == normalize(new['name']) for u in users):
+            raise Problem('Já existe uma conta com este nome.')
         users.append(new)
-        for row in rows:
-            if not row['owner'] and new['role'] == 'volunteer' and normalize(row['name']) == normalize(new['name']):
-                row['owner'] = new['id']
-    elif path == 'skills':
-        target = next((u for u in users if u['id'] == data.get('id') and u['role'] == 'volunteer'), None)
+        if person:
+            resolve_person(person, new, rows)
+            state['import_people'] = people
+            state['revision'] = state.get('revision', 0) + 1
+    elif path in ('skills', 'person_details'):
+        target = next((u for u in users if u['id'] == data.get('id')), None)
+        can_edit = target and (owner or target['id'] == user['id']
+            or (admin and target['role'] in TEAM_ROLES)
+            or (supervisor and target['role'] == 'volunteer'))
+        if not can_edit:
+            raise Problem('Você não pode editar esta conta.', 403)
+        if path == 'person_details':
+            email = clean(data.get('email'))
+            if len(email) > 254 or (email and not re.fullmatch(r'[^\s@]+@[^\s@]+', email)):
+                raise Problem('Informe um e-mail válido.')
+            target['email'] = email
+            return {}, None
         skills = data.get('skills')
         available = {normalize(role): role for role in (*ROLES, *(r['role'] for r in rows))}
         available.update({normalize(role): role for u in users for role in u.get('skills', [])})
@@ -258,8 +768,8 @@ def action(path, data, state, token):
         target['skills'] = list(dict.fromkeys(available[normalize(skill)] for skill in skills))
     elif path == 'toggle':
         target = next((u for u in users if u['id'] == data.get('id') and u['id'] != user['id']), None)
-        if not target:
-            raise Problem('Conta indisponível.')
+        if not target or target['role'] == 'owner' or (not owner and target['role'] not in TEAM_ROLES):
+            raise Problem('Você não pode alterar o acesso desta conta.', 403)
         target['active'] = not target['active']
         for key in list(sessions):
             if sessions[key]['user'] == target['id']:
@@ -279,81 +789,102 @@ def action(path, data, state, token):
         if isinstance(source, dict):
             return source, None
         draft = validate(source, users)
+        for row in draft:
+            person = people.get(import_person_id(row['name']))
+            if person:
+                row['owner'] = person['account_id']
         draft_id = secrets.token_hex(12)
-        state['drafts'][token] = dict(id=draft_id, rows=draft, revision=state.get('revision', 0))
-        return dict(rows=draft, id=draft_id), None
+        plan = import_plan(draft, rows, requests, today)
+        state['drafts'][token] = dict(id=draft_id, rows=draft, plan=plan, today=today, revision=state.get('revision', 0))
+        covered_months = {row['date'][:7] for row in draft}
+        shown_ids = {row['current_id'] for row in plan if row['kind'] == 'same'}
+        shown_ids.update(target['id'] for row in plan for target in row.get('targets', []))
+        missing = [{key: row[key] for key in ('date', 'event', 'role', 'name')}
+                   for row in rows if row['date'] >= today and row['date'][:7] in covered_months
+                   and row['id'] not in shown_ids]
+        return dict(rows=plan, missing=missing, id=draft_id, pending=import_review(
+            [row for row in plan if row['kind'] in ('new', 'conflict')], people, users)), None
     elif path == 'publish':
         draft = state['drafts'].get(token)
         if not draft or data.get('id') != draft['id']:
             raise Problem('Revise uma prévia antes de publicar.')
-        if draft['revision'] != state.get('revision', 0):
-            raise Problem('A escala mudou após a prévia. Gere uma nova prévia antes de publicar.', 409)
+        if draft.get('today') != today or draft['revision'] != state.get('revision', 0):
+            raise Problem('A escala ou a data mudou após a prévia. Gere uma nova prévia antes de publicar.', 409)
         incoming = draft['rows']
-        months = {r['date'][:7] for r in incoming}
-        existing = {(r['date'], r['event'], r['role'], r['name']): r for r in rows}
         for row in incoming:
-            previous = existing.get(tuple(row[k] for k in ('date', 'event', 'role', 'name')))
-            row['id'] = previous['id'] if previous else secrets.token_hex(12)
-            row['owner'] = next((u['id'] for u in users if u['role'] == 'volunteer'
-                                 and normalize(u['name']) == normalize(row['name'])), None)
-        # Replay approved transfers in approval order on the newly imported assignments.
-        for request in sorted((r for r in reversed(requests) if r['status'] == 'approved'),
-                              key=lambda r: r.get('approved_at', 0)):
-            original = request['row']
-            match = next((r for r in incoming if r['date'] == original['date'] and
-                          all(normalize(r[k]) == normalize(original[k]) for k in ('event', 'role', 'name'))), None)
-            if match:
-                assignee = next((u for u in users if u['role'] == 'volunteer' and
-                                 normalize(u['name']) == normalize(request['approved'])), None)
-                match.update(id=original['id'], name=request['approved'],
-                             owner=assignee['id'] if assignee else None)
-        # Preserve current assignment IDs after replay so open requests remain attached.
-        for row in incoming:
-            previous = existing.get(tuple(row[k] for k in ('date', 'event', 'role', 'name')))
-            if previous:
-                row['id'] = previous['id']
-        state['rows'] = [r for r in rows if r['date'][:7] not in months] + incoming
-        state['revision'] = state.get('revision', 0) + 1
-        valid_ids = {r['id'] for r in state['rows']}
-        for request in requests:
-            if request['status'] == 'open' and request['row']['id'] not in valid_ids:
-                request['status'] = 'outdated'
+            person = people.get(import_person_id(row['name']))
+            row['owner'] = person['account_id'] if person else assigned_account(users, row['name'])
+        plan = import_plan(incoming, rows, requests, today)
+        if plan != draft.get('plan'):
+            raise Problem('Os dados mudaram após a prévia. Gere uma nova prévia antes de publicar.', 409)
+        decisions = data.get('decisions', {})
+        if isinstance(decisions, dict) and any(value != 'keep' for value in decisions.values()) and data.get('confirmed') is not True:
+            raise Problem('Confirme as alterações antes de publicar.')
+        result = apply_import(state, plan, decisions, user['id'])
+        state['import_people'] = import_people({'import_people': people}, state['rows'])
         del state['drafts'][token]
+        return result, None
     elif path == 'request':
         row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
-        if admin or not row:
+        if not row:
             raise Problem('Selecione uma atribuição própria para pedir troca.', 403)
+        if row.get('cancelled'):
+            raise Problem('Esta atividade foi cancelada.', 409)
+        if row['date'] < today:
+            raise Problem('A data desta atribuição já passou.', 409)
         if any(r['row']['id'] == row['id'] and r['status'] == 'open' for r in requests):
             raise Problem('Já existe um pedido aberto para esta atribuição.')
         requests.insert(0, dict(id=secrets.token_hex(12), row=dict(row), owner=user['id'],
                                 reason=clean(data.get('reason'))[:280], status='open', offers=[]))
-    elif path in ('offer', 'approve', 'reject'):
+    elif path in ('offer', 'approve', 'reject', 'reject_offer'):
         request = next((r for r in requests if r['id'] == data.get('id') and r['status'] == 'open'), None)
         if not request:
             raise Problem('Este pedido não está mais aberto.', 409)
+        if path in ('offer', 'approve') and request['row']['date'] < today:
+            raise Problem('A data desta atribuição já passou.', 409)
+        offer = next((o for o in request['offers'] if o['id'] == data.get('offer')), None)
+        offered = any(o['id'] == user['id'] for o in request['offers'])
+        requester_admin = any(u['id'] == request['owner'] and u['active']
+                              and u['role'] in ADMIN_ROLES for u in users)
+        other_admin = request['owner'] != user['id'] and not offered
+        paired_admin = requester_admin and offer is not None and offer['id'] == user['id']
+        if path == 'reject' and not other_admin:
+            raise Problem('Outro administrador precisa decidir sobre este pedido.', 403)
+        if path == 'reject_offer' and not (other_admin or paired_admin):
+            raise Problem('Outro administrador precisa decidir sobre esta oferta.', 403)
+        if path == 'approve' and not (owner or other_admin or paired_admin):
+            raise Problem('Outro administrador precisa aprovar esta troca.', 403)
         required_skill = normalize(request['row']['role'])
         if path == 'offer':
             if required_skill not in {normalize(skill) for skill in user.get('skills', [])}:
                 raise Problem('Sua conta não tem a habilidade exigida para esta função.', 403)
-            if admin or request['owner'] == user['id'] or any(o['id'] == user['id'] for o in request['offers']):
+            if request['offers']:
+                raise Problem('Este pedido já tem uma oferta aguardando aprovação.', 409)
+            if request['owner'] == user['id']:
                 raise Problem('Oferta indisponível para esta conta.', 403)
             request['offers'].append(dict(id=user['id'], name=user['name']))
         elif path == 'reject':
             request['status'] = 'rejected'
+        elif path == 'reject_offer':
+            if not offer:
+                raise Problem('Esta oferta já foi decidida ou não existe.', 409)
+            request['offers'].remove(offer)
+            request.setdefault('rejected_offers', []).append(
+                dict(offer, decided_by=user['id'], decided_at=now))
         else:
-            offer = next((o for o in request['offers'] if o['id'] == data.get('offer')), None)
             row = next((r for r in rows if r['id'] == request['row']['id'] and r['owner'] == request['owner']), None)
-            if not row or not offer or not any(u['id'] == offer['id'] and u['active'] and
+            if not row or row.get('cancelled') or not offer or not any(u['id'] == offer['id'] and u['active'] and
                     required_skill in {normalize(skill) for skill in u.get('skills', [])} for u in users):
                 raise Problem('A atribuição ou a oferta está indisponível.', 409)
-            if any(r['id'] != row['id'] and r['date'] == row['date'] and
+            if any(not r.get('cancelled') and r['id'] != row['id'] and r['date'] == row['date'] and
                    normalize(r['event']) == normalize(row['event']) and
                    normalize(r['role']) == normalize(row['role']) and r['owner'] == offer['id']
                    for r in rows):
                 raise Problem('Este voluntário já está nesta função no mesmo culto.', 409)
-            row.update(owner=offer['id'], name=offer['name'])
+            assign(row, offer['id'], offer['name'])
             state['revision'] = state.get('revision', 0) + 1
-            request.update(status='approved', approved=offer['name'], approved_by=user['name'], approved_at=now)
+            request.update(status='approved', approved=offer['name'], approved_id=offer['id'], approved_by=user['name'],
+                           approved_by_id=user['id'], approved_at=now)
     else:
         raise Problem('Página indisponível.', 404)
     return {}, None
@@ -365,7 +896,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', mime + '; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'")
         if token is not None:
             secure = '; Secure' if self.server.secure_cookie else ''
             age = 43200 if token else 0
@@ -374,17 +905,48 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def health(self, check_database):
+        ready = True
+        if check_database:
+            try:
+                if self.server.cloud:
+                    ready = self.server.cloud.ready()
+                else:
+                    uri = Path(self.server.db).resolve().as_uri() + '?mode=ro'
+                    with closing(sqlite3.connect(uri, uri=True, timeout=2)) as connection:
+                        ready = connection.execute('SELECT 1 FROM app WHERE id = 1').fetchone() is not None
+            except (sqlite3.Error, *self.server.cloud_errors):
+                ready = False
+        revision = os.getenv('SOURCE_COMMIT', '')
+        if not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', revision):
+            revision = None
+        return self.reply(200 if ready else 503, json.dumps({
+            'status': 'ok' if ready else 'unavailable', 'revision': revision
+        }).encode())
+
     def do_GET(self):
-        if self.path in ASSETS:
-            filename, mime = ASSETS[self.path]
-            self.reply(200, (ROOT / filename).read_bytes(), mime)
-        elif self.path == '/api/state':
-            self.api('state', {})
+        if self.path in ('/health/live', '/health/ready'):
+            return self.health(check_database=self.path == '/health/ready')
+        path = urlsplit(self.path).path
+        if path in ASSETS:
+            filename, mime = ASSETS[path]
+            body = (ROOT / filename).read_bytes()
+            if path == '/':
+                revision = os.getenv('SOURCE_COMMIT', '')
+                if re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', revision):
+                    body = body.replace(b'src="app.js"', f'src="app.js?v={revision}"'.encode())
+                    body = body.replace(b'href="style.css"', f'href="style.css?v={revision}"'.encode())
+                    body = body.replace(b'/scalify-icone-01.svg"', f'/scalify-icone-01.svg?v={revision}"'.encode())
+            self.reply(200, body, mime)
+        elif match := re.fullmatch(r'/api/avatar/([a-f0-9]+)', path):
+            self.api('avatar', {'id': match[1]})
+        elif self.path in ('/api/state', '/api/notifications'):
+            self.api(self.path[5:], {})
         else:
             self.reply(404, b'{}')
 
     def do_POST(self):
-        if not self.path.startswith('/api/') or self.path == '/api/state':
+        if not self.path.startswith('/api/') or self.path in ('/api/state', '/api/avatar', '/api/notifications'):
             return self.reply(404, b'{}')
         if self.headers.get_content_type() != 'application/json':
             return self.reply(415, b'{}')
@@ -402,18 +964,31 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, path, data):
         cookie = SimpleCookie(self.headers.get('Cookie', ''))
         token = cookie[COOKIE].value if COOKIE in cookie else None
+        writable = path not in ('state', 'avatar', 'notifications')
         try:
             if self.server.cloud:
-                body, token = self.server.cloud.run(lambda state: action(path, data, state, token), path != 'state')
+                body, token = self.server.cloud.run(lambda state: notifications.after_action(path, data, state, token, action), writable)
             else:
                 with closing(sqlite3.connect(self.server.db)) as connection, connection:
-                    if path != 'state':
+                    if writable:
                         connection.execute('BEGIN IMMEDIATE')
                     state = json.loads(connection.execute('SELECT state FROM app WHERE id=1').fetchone()[0])
-                    body, token = action(path, data, state, token)
-                    if path != 'state':
+                    body, token = notifications.after_action(path, data, state, token, action)
+                    if writable:
                         connection.execute('UPDATE app SET state=? WHERE id=1', (json.dumps(state),))
+            if path == 'avatar':
+                content = avatar_store.storage_request('GET', 'authenticated/' + avatar_store.object_path(body))
+                return self.reply(200, content, 'image/jpeg')
+            if path == 'set_avatar':
+                previous = body.pop('previous')
+                if previous:
+                    try:
+                        avatar_store.storage_request('DELETE', avatar_store.object_path(previous))
+                    except avatar_store.AvatarStorageError:
+                        self.log_error('Não foi possível remover um avatar substituído.')
             self.reply(200, json.dumps(body).encode(), token=token)
+        except avatar_store.AvatarStorageError as error:
+            self.reply(503, json.dumps({'error': str(error)}).encode())
         except Problem as error:
             self.reply(error.status, json.dumps({'error': str(error)}).encode())
         except (KeyError, TypeError, ValueError):
@@ -449,8 +1024,39 @@ def main():
         try:
             cloud = CloudStore(dsn)
             cloud.start(args.import_sqlite, new_state, args.require_initialized)
-        except cloud_errors:
-            raise SystemExit('Falha ao acessar o Supabase. Confira a conexão, o certificado SSL e a aplicação do supabase.sql.') from None
+        except cloud_errors as error:
+            message = str(error).lower()
+            reason = 'erro PostgreSQL sem classificação'
+            for fragments, description in (
+                (('invalid percent', 'invalid uri', 'invalid connection option', 'missing "="'), 'URI PostgreSQL inválida'),
+                (('password authentication failed', 'invalid password'), 'senha recusada'),
+                (('tenant or user not found', 'role does not exist'), 'usuário ou projeto incorreto no pooler'),
+                (('certificate', 'ssl error', 'sslrootcert'), 'falha no certificado ou TLS'),
+                (('could not translate host', 'name or service not known'), 'host sem resolução DNS'),
+                (('timeout', 'network is unreachable', 'connection refused'), 'conexão de rede indisponível'),
+            ):
+                if any(fragment in message for fragment in fragments):
+                    reason = description
+                    break
+            if isinstance(error, psycopg.errors.UndefinedTable):
+                reason = 'tabelas do Scalify ausentes'
+            if reason == 'host sem resolução DNS':
+                import socket
+                from psycopg.conninfo import conninfo_to_dict
+
+                expected_host = 'aws-2-us-east-1.pooler.supabase.com'
+                configured_host = conninfo_to_dict(dsn).get('host', '').lower()
+                if configured_host != expected_host:
+                    reason = 'host na URI difere do Session pooler informado'
+                else:
+                    try:
+                        socket.getaddrinfo(expected_host, 5432, type=socket.SOCK_STREAM)
+                    except OSError:
+                        reason = 'container não resolve o host correto do Session pooler'
+                    else:
+                        reason = 'host correto resolve agora, mas falhou ao conectar'
+            code = error.sqlstate or 'indisponível'
+            raise SystemExit(f'Falha na conexão do Scalify: {reason} (SQLSTATE {code}).') from None
         except (ValueError, sqlite3.Error) as error:
             raise SystemExit(str(error)) from None
     db = args.db or ROOT / ('demo.sqlite' if args.demo else 'escala.sqlite')
@@ -460,6 +1066,8 @@ def main():
     server.db, server.secure_cookie = db, args.secure_cookie
     server.cloud, server.cloud_errors = cloud, cloud_errors
     print(f'Aplicativo disponível na porta {args.port}.', flush=True)
+    if cloud is not None:
+        notifications.start(cloud)
     server.serve_forever()
 
 
