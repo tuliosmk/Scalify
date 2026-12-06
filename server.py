@@ -19,6 +19,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import avatar_store
+import notifications
 
 ROOT = Path(__file__).resolve().parent
 COOKIE = 'vj_session'
@@ -519,6 +520,11 @@ def action(path, data, state, token):
         if not candidate or not secrets.compare_digest(candidate['hash'],
                 password_hash(str(data.get('password', ''))[:128], candidate['salt'])):
             raise Problem('Usuário ou senha inválidos.', 401)
+        previous_device = data.get('device')
+        if isinstance(previous_device, str):
+            devices = state.get('push_devices', {})
+            if previous_device in devices and devices[previous_device]['account'] != candidate['id']:
+                del devices[previous_device]
         for key in list(sessions):
             if sessions[key]['expires'] <= now or key == token:
                 del sessions[key]
@@ -539,7 +545,7 @@ def action(path, data, state, token):
     people = import_people(state, rows) if admin or supervisor else {}
     today = datetime.now(ZoneInfo('America/Sao_Paulo')).date().isoformat()
     if path == 'state':
-        return dict(user=public(user), rows=rows, requests=requests, today=today,
+        return dict(user=public(user), notifications=notifications.inbox(state, user['id']), rows=rows, requests=requests, today=today,
                     avatars={u['id']: u['avatar'] for u in users if u['active'] and u.get('avatar')},
                     avatars_enabled=bool(avatar_store.credentials()[1]), releases=release_notes(), seen_release=user.get('seen_release'),
                     direct_reviews=visible_direct_reviews(state, user, admin, today),
@@ -576,7 +582,27 @@ def action(path, data, state, token):
             raise Problem('Atualize a página para ver a versão atual.', 409)
         user['seen_release'] = current
         return {}, None
+    if path == 'notifications':
+        return {'items': notifications.inbox(state, user['id'])}, None
+    if path == 'notification_read':
+        for item in notifications.inbox(state, user['id']):
+            if data.get('id') in (item['id'], 'all'):
+                item['read'] = True
+        return {}, None
+    if path == 'push_device':
+        device = data.get('device')
+        enabled = isinstance(device, str) and state.get('push_devices', {}).get(device, {}).get('account') == user['id']
+        return {'enabled': enabled}, None
+    if path == 'push_config':
+        return {'key': notifications.keypair(state)['public']}, None
+    if path == 'push_subscribe':
+        notifications.keypair(state)
+        return {'device': notifications.subscribe(state, user['id'], data)}, None
+    if path == 'push_unsubscribe':
+        notifications.unsubscribe(state, user['id'], data.get('device'))
+        return {}, None
     if path == 'logout':
+        notifications.unsubscribe(state, user['id'], data.get('device'))
         del sessions[token]
         state['drafts'].pop(token, None)
         return {}, ''
@@ -910,13 +936,13 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, body, mime)
         elif match := re.fullmatch(r'/api/avatar/([a-f0-9]+)', path):
             self.api('avatar', {'id': match[1]})
-        elif self.path == '/api/state':
-            self.api('state', {})
+        elif self.path in ('/api/state', '/api/notifications'):
+            self.api(self.path[5:], {})
         else:
             self.reply(404, b'{}')
 
     def do_POST(self):
-        if not self.path.startswith('/api/') or self.path in ('/api/state', '/api/avatar'):
+        if not self.path.startswith('/api/') or self.path in ('/api/state', '/api/avatar', '/api/notifications'):
             return self.reply(404, b'{}')
         if self.headers.get_content_type() != 'application/json':
             return self.reply(415, b'{}')
@@ -934,16 +960,16 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, path, data):
         cookie = SimpleCookie(self.headers.get('Cookie', ''))
         token = cookie[COOKIE].value if COOKIE in cookie else None
-        writable = path not in ('state', 'avatar')
+        writable = path not in ('state', 'avatar', 'notifications')
         try:
             if self.server.cloud:
-                body, token = self.server.cloud.run(lambda state: action(path, data, state, token), writable)
+                body, token = self.server.cloud.run(lambda state: notifications.after_action(path, data, state, token, action), writable)
             else:
                 with closing(sqlite3.connect(self.server.db)) as connection, connection:
                     if writable:
                         connection.execute('BEGIN IMMEDIATE')
                     state = json.loads(connection.execute('SELECT state FROM app WHERE id=1').fetchone()[0])
-                    body, token = action(path, data, state, token)
+                    body, token = notifications.after_action(path, data, state, token, action)
                     if writable:
                         connection.execute('UPDATE app SET state=? WHERE id=1', (json.dumps(state),))
             if path == 'avatar':
@@ -1036,6 +1062,8 @@ def main():
     server.db, server.secure_cookie = db, args.secure_cookie
     server.cloud, server.cloud_errors = cloud, cloud_errors
     print(f'Aplicativo disponível na porta {args.port}.', flush=True)
+    if cloud is not None:
+        notifications.start(cloud)
     server.serve_forever()
 
 

@@ -151,3 +151,15 @@ body{font-size:16px;line-height:1.5;min-height:100dvh}main{padding-bottom:42px}.
 .login :is(input,button):focus-visible{outline:2px solid var(--a);outline-offset:3px}
 .login .form-error:empty{display:none}
 .login form + .meta{margin-top:14px}
+
+#notifications-bell{display:inline-flex;align-items:center;gap:6px}
+#notifications-count{min-width:20px;border-radius:99px;padding:0 4px;background:var(--sage);color:var(--a);font-size:.75rem}
+#notifications-dialog{position:fixed;inset:68px max(12px,calc((100vw - 1180px)/2)) auto auto;margin:0;width:min(430px,calc(100vw - 24px));max-height:calc(100dvh - 86px);overflow:auto;background:var(--p);color:var(--t)}
+.notification-header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.notification-header h2{margin:0}
+.notification-actions{margin:12px 0}
+.notification-actions [aria-pressed="true"]{background:var(--sage);color:var(--a)}
+.notification-item{padding:12px 0;border-top:1px solid var(--l)}
+.notification-item p{margin:4px 0 8px}
+.notification-item button{margin:0 5px 4px 0}
+.notification-dot{display:inline-block;width:8px;height:8px;margin-inline-start:8px;vertical-align:middle;border-radius:50%;background:var(--a)}

@@ -12,3 +12,16 @@ self.addEventListener('fetch', event => {
     {status: 503, headers: {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store'}}
   )));
 });
+
+self.addEventListener('push', event => {
+  const data = event.data?.json() || {};
+  event.waitUntil(self.registration.showNotification('Scalify', {
+    body: 'Você tem uma nova notificação no Painel de Escalas.',
+    icon: '/scalify-192.png', tag: data.tag
+  }));
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  event.waitUntil(self.clients.openWindow('/?notificacoes=1'));
+});

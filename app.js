@@ -255,12 +255,18 @@ async function refresh(message) {
   state = await api('state');
   render();
   notice(message);
+  if (state.user && new URLSearchParams(location.search).has('notificacoes')) {
+    history.replaceState(null, '', location.pathname);
+    $('#notifications-bell').click();
+  }
   if (state.user && state.releases?.[0]?.version !== state.seen_release) releaseDialog(true);
 }
 
 function render() {
   const user = state.user;
   $('#logout').hidden = !user;
+  $('#notifications-bell').hidden = !user;
+  updateNotificationCount();
   $('.brand').classList.toggle('brand--login', !user);
   nav.hidden = !user;
   const profile = $('#profile');
@@ -283,7 +289,7 @@ function render() {
       <label>Senha<input type="password" name="password" autocomplete="current-password" placeholder="Sua senha" required></label>
       <button class="primary">Entrar</button><p class="form-error status error" role="alert"></p></form>
       ${state.demo ? '<p class="meta">Teste com admin, rebeca ou cassia. Senha de demonstração: teste1234.</p>' : ''}</section>`;
-    bind('login', async fields => { await api('login', fields); active = 'schedule'; await refresh(); });
+    bind('login', async fields => { await api('login', {...fields, device:localStorage.getItem('scalify.push.device')}); active = 'schedule'; await refresh(); });
     return;
   }
   const admin = administrators.has(user.role);
@@ -374,7 +380,7 @@ function schedule(admin, canManage) {
             </div></details>` : ''}</header><ul>
           ${visibleRows.map(row => {
             const mine = row.owner === state.user.id;
-            return `<li${mine ? ' class="own-assignment"' : ''}><span class="ico" aria-hidden="true">${icons[row.role] || '•'}</span><span>
+            return `<li data-notification-row="${escape(row.id)}"${mine ? ' class="own-assignment"' : ''}><span class="ico" aria-hidden="true">${icons[row.role] || '•'}</span><span>
               <strong>${escape(row.role)}</strong><b class="person-with-avatar line">${avatar(row.owner,row.name)} ${escape(row.name)}</b>
               ${mine ? '<span class="assignment-label">Sua atribuição</span>' : ''}
               <span class="pill ${row.cancelled ? 'pill--outdated' : row.confirmation ? 'pill--approved' : 'pill--open'}">
@@ -958,11 +964,118 @@ screen.onclick = event => {
   run(button, async () => { await api(action,{id,offer}); await refresh(messages[action]); });
 };
 $('#logout').onclick = event => run(event.currentTarget, async () => {
-  await api('logout',{});
+  await api('logout',{device:localStorage.getItem('scalify.push.device')});
+  localStorage.removeItem('scalify.push.device');
+  $('#notifications-dialog').close();
   hideToast();
   compatibleOnly = false;
   active = 'schedule';
   peopleSelection = '';
   await refresh();
 });
+const notificationDialog = $('#notifications-dialog');
+let unreadOnly = false;
+
+function updateNotificationCount() {
+  const count = (state.notifications || []).filter(item => !item.read).length;
+  $('#notifications-count').textContent = count > 99 ? '99+' : count;
+  $('#notifications-count').hidden = count === 0;
+  $('#notifications-bell').setAttribute('aria-label', count ? `Notificações, ${count} não lidas` : 'Notificações');
+}
+
+function showNotifications() {
+  const items = (state.notifications || []).filter(item => !unreadOnly || !item.read);
+  $('#notifications-all').setAttribute('aria-pressed', String(!unreadOnly));
+  $('#notifications-unread').setAttribute('aria-pressed', String(unreadOnly));
+  $('#notifications-read').disabled = !(state.notifications || []).some(item => !item.read);
+  $('#notifications-items').innerHTML = items.map(item => `<article class="notification-item">
+    <strong>${escape(item.title)}${item.read ? '' : '<span class="notification-dot" aria-label="Não lida"></span>'}</strong>
+    <p class="meta">${escape(item.body)}</p>
+    <button type="button" data-notice-id="${escape(item.id)}">Abrir escala</button>
+    ${item.read ? '' : `<button type="button" data-read-id="${escape(item.id)}">Marcar como lida</button>`}
+  </article>`).join('') || '<p class="meta">Nenhuma notificação nesta lista.</p>';
+  $('#notifications-push').textContent = localStorage.getItem('scalify.push.device')
+    ? 'Desativar avisos no dispositivo' : 'Ativar avisos no dispositivo';
+  updateNotificationCount();
+}
+
+async function fetchNotifications() {
+  const account = state.user?.id;
+  if (!account) return;
+  const {items} = await api('notifications');
+  if (state.user?.id !== account) return;
+  state.notifications = items;
+  if (notificationDialog.open) showNotifications();
+  else updateNotificationCount();
+}
+
+$('#notifications-bell').onclick = () => {
+  showNotifications();
+  notificationDialog.showModal();
+  fetchNotifications().catch(error => { $('#notifications-status').textContent = error.message; });
+  const device = localStorage.getItem('scalify.push.device');
+  const account = state.user.id;
+  if (device) api('push_device', {device}).then(({enabled}) => {
+    if (state.user?.id !== account || localStorage.getItem('scalify.push.device') !== device) return;
+    if (!enabled) localStorage.removeItem('scalify.push.device');
+    if (notificationDialog.open) showNotifications();
+  }).catch(() => {});
+};
+$('#notifications-close').onclick = () => notificationDialog.close();
+$('#notifications-all').onclick = () => { unreadOnly = false; showNotifications(); };
+$('#notifications-unread').onclick = () => { unreadOnly = true; showNotifications(); };
+$('#notifications-read').onclick = event => run(event.currentTarget, async () => {
+  await api('notification_read', {id:'all'});
+  await fetchNotifications();
+}, $('#notifications-status'));
+$('#notifications-items').onclick = event => {
+  const button = event.target.closest('[data-notice-id],[data-read-id]');
+  if (!button) return;
+  const id = button.dataset.noticeId || button.dataset.readId;
+  const item = state.notifications.find(entry => entry.id === id);
+  if (!item) return;
+  run(button, async () => {
+    await api('notification_read', {id});
+    if (button.dataset.readId) {
+      await fetchNotifications();
+      return;
+    }
+    notificationDialog.close();
+    active = 'schedule';
+    await refresh();
+    const row = state.rows.find(r => r.id === item.row);
+    if (!row) return;
+    $('#month').value = row.date.slice(0,7);
+    $('#month').dispatchEvent(new Event('input'));
+    const anchor = document.querySelector(`[data-notification-row="${CSS.escape(row.id)}"]`);
+    anchor?.scrollIntoView({block:'center'});
+  }, $('#notifications-status'));
+};
+$('#notifications-push').onclick = event => run(event.currentTarget, async () => {
+  const saved = localStorage.getItem('scalify.push.device');
+  if (saved) {
+    await api('push_unsubscribe',{device:saved});
+    localStorage.removeItem('scalify.push.device');
+    showNotifications();
+    return;
+  }
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window))
+    throw new Error('Avisos indisponíveis neste navegador. No iPhone, abra o Scalify pela Tela de Início.');
+  // Safari exige que o pedido de permissão comece no clique.
+  if (await Notification.requestPermission() !== 'granted')
+    throw new Error('O navegador precisa permitir notificações para este dispositivo.');
+  const {key} = await api('push_config',{});
+  const registration = await navigator.serviceWorker.getRegistration();
+  if (!registration?.active) throw new Error('Recarregue o Scalify para ativar avisos.');
+  const bytes = Uint8Array.from(atob(key.replace(/-/g,'+').replace(/_/g,'/') + '='.repeat((4-key.length%4)%4)), c => c.charCodeAt(0));
+  const subscription = await registration.pushManager.getSubscription() ||
+    await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
+  const {device} = await api('push_subscribe',subscription.toJSON());
+  localStorage.setItem('scalify.push.device',device);
+  showNotifications();
+}, $('#notifications-status'));
+setInterval(() => {
+  if (!document.hidden) fetchNotifications().catch(() => {});
+}, 30000);
+
 refresh().catch(error => notice(error.message, true));

@@ -1,5 +1,10 @@
 # Histórico do Scalify
 
+## 0.3.4
+
+- Central de notificações no cabeçalho, com avisos de escala publicada, troca aprovada, confirmação e lembrete.
+- Ative avisos no dispositivo pela Central. O lembrete usa o horário de início cadastrado para o turno.
+
 ## 0.3.3
 
 - Instale o Scalify pelo navegador para abrir o Painel de Escalas em uma janela própria.
