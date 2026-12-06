@@ -1,5 +1,10 @@
 # Histórico do Scalify
 
+## 0.3.12
+
+- Admins podem editar o login e redefinir a senha das contas da equipe. O Owner pode fazer isso para outros Admins.
+- Na criação e na redefinição, é possível definir ou gerar uma senha temporária. A troca é obrigatória no primeiro acesso com essa senha.
+
 ## 0.3.11
 
 - Mostra as escalas de hoje em diante por padrão. O filtro Reexibir escalas passadas inclui o histórico quando ativado.

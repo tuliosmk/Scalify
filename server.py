@@ -73,8 +73,23 @@ def account(name, login, password, role):
                 salt=salt, hash=password_hash(password, salt))
 
 
+def end_account_sessions(state, account_id):
+    for key, session in list(state['sessions'].items()):
+        if session['user'] == account_id:
+            del state['sessions'][key]
+            state['drafts'].pop(key, None)
+
+
+def set_account_password(user, password):
+    if not isinstance(password, str) or not 8 <= len(password) <= 128 or not password.strip():
+        raise Problem('Use uma senha de 8 a 128 caracteres.')
+    salt = secrets.token_hex(16)
+    user.update(salt=salt, hash=password_hash(password, salt))
+
+
 def public(user):
-    return {key: user[key] for key in ('id', 'name', 'login', 'role', 'active')} | {'skills': user.get('skills', [])}
+    return {key: user[key] for key in ('id', 'name', 'login', 'role', 'active')} | {'skills': user.get('skills', []),
+        'must_change_password': bool(user.get('must_change_password'))}
 
 
 def parse_date(value):
@@ -538,6 +553,23 @@ def action(path, data, state, token):
         return {'user': None, 'demo': state['demo']}, None
     if not user:
         raise Problem('Entre novamente para continuar.', 401)
+    if user.get('must_change_password'):
+        if path == 'state':
+            return {'user': public(user)}, None
+        if path == 'change_initial_password':
+            password = data.get('password')
+            if not isinstance(password, str) or not 8 <= len(password) <= 128:
+                raise Problem('Use uma senha de 8 a 128 caracteres.')
+            if secrets.compare_digest(user['hash'], password_hash(password, user['salt'])):
+                raise Problem('Escolha uma senha diferente da temporária.')
+            set_account_password(user, password)
+            user.pop('must_change_password', None)
+            end_account_sessions(state, user['id'])
+            replacement_token = secrets.token_urlsafe(32)
+            sessions[replacement_token] = dict(user=user['id'], expires=now + 43200)
+            return {}, replacement_token
+        if path != 'logout':
+            raise Problem('Crie sua nova senha para continuar.', 403)
     owner = user['role'] == 'owner'
     admin = user['role'] in ADMIN_ROLES
     supervisor = user['role'] == 'supervisor'
@@ -731,6 +763,26 @@ def action(path, data, state, token):
         if not owner or not target or target['role'] == 'owner' or role not in TEAM_ROLES | {'admin'}:
             raise Problem('Somente o Owner pode alterar este perfil.', 403)
         target['role'] = role
+    elif path in ('edit_account_login', 'reset_account_password'):
+        target = next((u for u in users if u['id'] == data.get('id') and u['id'] != user['id']), None)
+        if not admin or not target or target['role'] == 'owner' or (not owner and target['role'] not in TEAM_ROLES):
+            raise Problem('Você não pode alterar o acesso desta conta.', 403)
+        if path == 'edit_account_login':
+            login = clean(data.get('login')).casefold()
+            if not re.fullmatch(r'[\w.@+-]{2,100}', login):
+                raise Problem('Informe um usuário válido.')
+            if any(u is not target and u['login'] == login for u in users):
+                raise Problem('Este usuário já existe.', 409)
+            target['login'] = login
+            return {'login': login}, None
+        password = data.get('password')
+        if not isinstance(password, str) or not 8 <= len(password) <= 128:
+            raise Problem('Use uma senha de 8 a 128 caracteres.')
+        if secrets.compare_digest(target['hash'], password_hash(password, target['salt'])):
+            raise Problem('Use uma senha temporária diferente da senha atual.')
+        set_account_password(target, password)
+        target['must_change_password'] = True
+        end_account_sessions(state, target['id'])
     elif path == 'account':
         if data.get('role') not in TEAM_ROLES | ({'admin'} if owner else set()):
             raise Problem('Você não pode conceder esse perfil.', 403)
@@ -742,6 +794,7 @@ def action(path, data, state, token):
             raise Problem('Este usuário já existe.')
         if any(normalize(u['name']) == normalize(new['name']) for u in users):
             raise Problem('Já existe uma conta com este nome.')
+        new['must_change_password'] = True
         users.append(new)
         if person:
             resolve_person(person, new, rows)

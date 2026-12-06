@@ -286,6 +286,7 @@ async function refresh(message) {
   state = await api('state');
   render();
   notice(message);
+  if (state.user?.must_change_password) return;
   if (state.user && new URLSearchParams(location.search).has('notificacoes')) {
     history.replaceState(null, '', location.pathname);
     $('#notifications-bell').click();
@@ -296,14 +297,15 @@ async function refresh(message) {
 
 function render() {
   const user = state.user;
+  const needsPassword = Boolean(user?.must_change_password);
   $('#logout').hidden = !user;
-  $('#notifications-bell').hidden = !user;
+  $('#notifications-bell').hidden = !user || needsPassword;
   updateNotificationCount();
   $('.brand').classList.toggle('brand--login', !user);
-  nav.hidden = !user;
+  nav.hidden = !user || needsPassword;
   const profile = $('#profile');
   const version = $('#release-version');
-  profile.hidden = !user;
+  profile.hidden = !user || needsPassword;
   version.hidden = !user || !state.releases?.length;
   if (user) {
     profile.innerHTML = `${avatar(user.id,user.name)} <span>${escape(user.name)}</span>`;
@@ -324,6 +326,29 @@ function render() {
     bind('login', async fields => { await api('login', {...fields, device:localStorage.getItem('scalify.push.device')}); active = 'schedule'; await refresh(); });
     return;
   }
+  if (needsPassword) {
+    screen.innerHTML = `<section class="login card panel" aria-labelledby="new-password-title">
+      <h1 id="new-password-title">Crie sua nova senha</h1>
+      <p class="meta">Escolha uma senha diferente da temporária para acessar suas escalas.</p>
+      <form id="new-password">
+        <label>Nova senha<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <label>Confirme a nova senha<input name="confirmation" type="password" autocomplete="new-password" required></label>
+        <label class="check"><input id="show-new-password" type="checkbox"> Mostrar senhas</label>
+        <button class="primary">Salvar e continuar</button><p class="form-error status error" role="alert"></p>
+      </form></section>`;
+    $('#show-new-password').onchange = event => {
+      for (const field of $('#new-password').querySelectorAll('input[autocomplete="new-password"]')) {
+        field.type = event.target.checked ? 'text' : 'password';
+      }
+    };
+    bind('new-password', async ({password, confirmation}) => {
+      if (password !== confirmation) throw new Error('As senhas precisam ser iguais.');
+      await api('change_initial_password', {password});
+      active = 'schedule';
+      await refresh('Senha atualizada.');
+    });
+    return;
+  }
   const admin = administrators.has(user.role);
   const canManage = admin || user.role === 'supervisor';
   if (!canManage && active === 'settings') active = 'schedule';
@@ -333,6 +358,52 @@ function render() {
   if (active === 'wall') wall(admin);
   if (active === 'settings') settings(admin);
   if (active === 'profile') profileView();
+}
+
+function temporaryPasswordField() {
+  return `<label>Senha temporária<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+    <div class="actions"><button type="button" data-generate-password>Gerar senha</button>
+    <button type="button" data-show-password aria-pressed="false">Mostrar senha</button></div>
+    <p class="meta">Defina uma senha ou gere uma aleatória. A troca é obrigatória no próximo acesso.</p>`;
+}
+
+function bindTemporaryPassword(form) {
+  const field = form.elements.password;
+  const show = form.querySelector('[data-show-password]');
+  show.onclick = () => {
+    const reveal = field.type === 'password';
+    field.type = reveal ? 'text' : 'password';
+    show.textContent = reveal ? 'Ocultar senha' : 'Mostrar senha';
+    show.setAttribute('aria-pressed', String(reveal));
+  };
+  form.querySelector('[data-generate-password]').onclick = () => {
+    field.value = Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2,'0')).join('');
+  };
+}
+
+function showTemporaryPassword(password) {
+  const modal = document.createElement('dialog');
+  modal.className = 'card panel scroll-dialog';
+  modal.setAttribute('aria-labelledby', 'temp-password-title');
+  modal.innerHTML = `<h2 id="temp-password-title">Senha temporária</h2>
+    <p>Copie a senha agora e compartilhe em particular com a pessoa. Ela será exibida apenas aqui.</p>
+    <label>Senha gerada ou definida<input readonly></label>
+    <div class="actions"><button type="button" data-copy>Copiar</button><form method="dialog"><button>Concluir</button></form></div>
+    <p role="status" class="meta"></p>`;
+  const field = modal.querySelector('input');
+  field.value = password;
+  modal.querySelector('[data-copy]').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(field.value);
+      modal.querySelector('[role="status"]').textContent = 'Senha copiada.';
+    } catch {
+      field.select();
+      modal.querySelector('[role="status"]').textContent = 'Copie a senha selecionada.';
+    }
+  };
+  modal.addEventListener('close', () => modal.remove(), {once:true});
+  document.body.append(modal);
+  modal.showModal();
 }
 
 function bind(id, fn) {
@@ -841,17 +912,18 @@ function settings(admin) {
       <form id="account">
       <label>Nome conforme a escala<input name="name" maxlength="120" required ${person ? 'readonly value="' + escape(person.name) + '"' : ''}></label>
       <label>Usuário<input name="login" maxlength="100" required></label>
-      <label>Senha inicial<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+      ${temporaryPasswordField()}
       <label>Perfil<select name="role">${roleOptions(roleChoices, 'volunteer')}</select></label>
       <div class="actions"><button class="primary">Criar acesso</button><button type="button" id="cancel-account">Cancelar</button></div>
       <p class="form-error status error" role="alert"></p></form>`;
     $('#cancel-account').onclick = () => person ? showPerson(person.id, 'Acesso', true) : card.hidden = true;
+    bindTemporaryPassword($('#account'));
     bind('account', async data => {
       if (person) data.person_id = person.id;
       await api('account', data);
       peopleSelection = '';
       await refresh();
-      showToast('Acesso criado', data.name.trim() + ' já pode entrar no Scalify.');
+      showTemporaryPassword(data.password);
     });
     card.querySelector('input:not([readonly])').focus();
   }
@@ -921,11 +993,46 @@ function settings(admin) {
         }, card.querySelector('.form-error'));
       }
     } else {
+      const canManageAccess = admin && id !== state.user.id && person.role !== 'owner' &&
+        (owner || teamRoles.has(person.role));
       section.innerHTML = `<p>@${escape(person.login)} · ${roleNames[person.role]} · ${accessStatus(person)}</p>
+        ${person.must_change_password ? '<p class="meta">Aguardando troca de senha</p>' : ''}
+        ${canManageAccess ? `<div class="actions"><button type="button" id="edit-account-login">Editar login</button>
+          <button type="button" id="reset-account-password">Redefinir senha</button></div><div id="edit-access"></div>` : ''}
         ${admin && id!==state.user.id && person.role!=='owner' && (owner || teamRoles.has(person.role)) ?
           `<button data-action="toggle" data-id="${escape(id)}">${person.active?'Desativar':'Ativar'} acesso</button>` : ''}
         ${owner && id!==state.user.id && person.role!=='owner' ? `<form id="role-form"><label>Perfil<select name="role">
         ${roleOptions(roleChoices,person.role)}</select></label><div><button>Salvar perfil</button></div></form>` : ''}`;
+      if (canManageAccess) {
+        $('#edit-account-login').onclick = () => {
+          $('#edit-access').innerHTML = `<form id="login-edit">
+            <label>Novo usuário<input name="login" maxlength="100" value="${escape(person.login)}" required></label>
+            <p class="meta">O novo usuário será usado no próximo acesso.</p>
+            <button class="primary">Salvar login</button><p class="form-error status error" role="alert"></p></form>`;
+          bind('login-edit', async ({login}) => {
+            const result = await api('edit_account_login', {id,login});
+            person.login = result.login;
+            listPeople();
+            showPerson(id, 'Acesso', true);
+            showToast('Login atualizado', '@' + result.login);
+          });
+          $('#login-edit').elements.login.focus();
+        };
+        $('#reset-account-password').onclick = () => {
+          $('#edit-access').innerHTML = `<form id="password-reset">
+            ${temporaryPasswordField()}
+            <p class="meta">Ao salvar, as sessões desta pessoa serão encerradas.</p>
+            <button class="primary">Salvar senha temporária</button><p class="form-error status error" role="alert"></p></form>`;
+          bindTemporaryPassword($('#password-reset'));
+          bind('password-reset', async ({password}) => {
+            await api('reset_account_password', {id,password});
+            person.must_change_password = true;
+            showPerson(id, 'Acesso', true);
+            showTemporaryPassword(password);
+          });
+          $('#password-reset').elements.password.focus();
+        };
+      }
       if ($('#role-form')) bind('role-form', async data => {
         await api('account_role', {id,role:data.role});
         await refresh('Perfil atualizado.');
