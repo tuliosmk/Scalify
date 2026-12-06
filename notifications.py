@@ -33,13 +33,15 @@ def inbox(state, account):
     return state.get('notifications', {}).get(account, [])
 
 
-def emit(state, account, key, title, body, row, now):
+def emit(state, account, key, title, body, row, now, swap_request=None):
     if not account or not any(u['id'] == account and u['active'] for u in state['users']):
         return
     items = state.setdefault('notifications', {}).setdefault(account, [])
     if any(item['id'] == key for item in items):
         return
     item = dict(id=key, title=title, body=body, row=row['id'], at=now, read=False)
+    if swap_request is not None:
+        item['swap_request'] = swap_request
     marker = row.get('assignment_version') or row['id']
     items.insert(0, item)
     del items[100:]
@@ -59,6 +61,7 @@ def after_action(path, data, state, token, action):
               for r in state['rows']}
     result = action(path, data, state, token)
     now = time.time()
+    swap_request = data['id'] if path == 'approve' else None
     for row in state['rows']:
         old = before.get(row['id'])
         current = (row.get('owner'), row.get('assignment_version'), bool(row.get('cancelled')))
@@ -74,10 +77,10 @@ def after_action(path, data, state, token, action):
                  'Confira e confirme sua atribuição na escala.', row, now)
         else:
             emit(state, current[0], 'swap:' + key, 'Troca aprovada',
-                 'Sua atribuição mudou. Abra a escala para confirmar.', row, now)
+                 'Sua atribuição mudou.', row, now, swap_request)
             if old and old[0] != current[0]:
                 emit(state, old[0], 'swap:' + key, 'Troca aprovada',
-                     'Sua atribuição anterior foi atualizada.', row, now)
+                     'Sua atribuição anterior foi atualizada.', row, now, swap_request)
     return result
 
 

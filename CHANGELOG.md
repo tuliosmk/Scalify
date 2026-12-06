@@ -1,5 +1,9 @@
 # Histórico do Scalify
 
+## 0.3.6
+
+- A Central abre e destaca o pedido aprovado no Mural, ou a atribuição correspondente em Escalas. Abrir uma solicitação deixa a confirmação a cargo do voluntário.
+
 ## 0.3.5
 
 - Changelog com resumo na primeira entrada e histórico completo sob demanda. A Central e o changelog rolam por dentro no celular e preservam a posição de Escalas.

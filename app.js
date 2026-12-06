@@ -728,7 +728,7 @@ function wall(admin) {
       const requester = state.users.find(account => account.id === request.owner && account.active);
       const canDecideOffer = offer => canModerate ||
         (admin && administrators.has(requester?.role) && offer.id === state.user.id);
-      return `<article class="card panel stack swap-card"><span class="pill pill--${escape(request.status)}">${expired ? 'Encerrado por data' : waiting ? 'Aguardando aprovação' : status[request.status]}</span>
+      return `<article class="card panel stack swap-card" data-notification-swap="${escape(request.id)}"><span class="pill pill--${escape(request.status)}">${expired ? 'Encerrado por data' : waiting ? 'Aguardando aprovação' : status[request.status]}</span>
         <h2>${day(row.date)} · ${escape(row.event)}</h2>
         <div class="person-with-avatar line">${avatar(request.owner,row.name)} ${icons[row.role]||''} ${escape(row.role)} · ${escape(row.name)}</div>
         ${request.reason?`<div class="meta line">${escape(request.reason)}</div>`:''}
@@ -1014,6 +1014,16 @@ function updateNotificationCount() {
   $('#notifications-bell').setAttribute('aria-label', count ? `Notificações, ${count} não lidas` : 'Notificações');
 }
 
+function notificationSwap(item) {
+  if (item.swap_request) return item.swap_request;
+  if (item.title !== 'Troca aprovada') return null;
+  // Avisos antigos não guardavam o ID do pedido. Só vincular quando o registro coincide.
+  const matches = (state.requests || []).filter(request => request.status === 'approved' &&
+    request.row.id === item.row && Math.abs(request.approved_at - item.at) < 5 &&
+    [request.owner, request.approved_id].includes(state.user.id));
+  return matches.length === 1 ? matches[0].id : null;
+}
+
 function showNotifications() {
   const items = (state.notifications || []).filter(item => !unreadOnly || !item.read);
   $('#notifications-all').setAttribute('aria-pressed', String(!unreadOnly));
@@ -1024,7 +1034,7 @@ function showNotifications() {
   const markup = items.map(item => `<article class="notification-item">
     <strong>${escape(item.title)}${item.read ? '' : '<span class="notification-dot" aria-label="Não lida"></span>'}</strong>
     <p class="meta">${escape(item.body)}</p>
-    <button type="button" data-notice-id="${escape(item.id)}">Abrir escala</button>
+    <button type="button" data-notice-id="${escape(item.id)}">${notificationSwap(item) ? 'Ver troca' : item.title === 'Confirmação solicitada' ? 'Confirmar atribuição' : 'Abrir escala'}</button>
     ${item.read ? '' : `<button type="button" data-read-id="${escape(item.id)}">Marcar como lida</button>`}
   </article>`).join('') || '<p class="meta">Nenhuma notificação nesta lista.</p>';
   if (list.dataset.markup !== markup) {
@@ -1078,15 +1088,32 @@ $('#notifications-items').onclick = event => {
       await fetchNotifications();
       return;
     }
+    const swap = notificationSwap(item);
+    const closed = new Promise(resolve => notificationDialog.addEventListener('close', resolve, {once:true}));
     notificationDialog.close();
-    active = 'schedule';
+    await closed;
+    active = swap ? 'wall' : 'schedule';
+    if (swap) compatibleOnly = false;
     await refresh();
-    const row = state.rows.find(r => r.id === item.row);
-    if (!row) return;
-    $('#month').value = row.date.slice(0,7);
-    $('#month').dispatchEvent(new Event('input'));
-    const anchor = document.querySelector(`[data-notification-row="${CSS.escape(row.id)}"]`);
-    anchor?.scrollIntoView({block:'center'});
+    let anchor;
+    if (swap) {
+      anchor = document.querySelector(`[data-notification-swap="${CSS.escape(swap)}"]`);
+    } else {
+      const row = state.rows.find(entry => entry.id === item.row);
+      if (row) {
+        $('#month').value = row.date.slice(0,7);
+        $('#month').dispatchEvent(new Event('input'));
+        anchor = document.querySelector(`[data-notification-row="${CSS.escape(row.id)}"]`);
+      }
+    }
+    if (!anchor) {
+      notice(swap ? 'O pedido de troca deste aviso está indisponível.' : 'A atribuição deste aviso está indisponível.');
+      return;
+    }
+    anchor.classList.add('notification-target');
+    anchor.tabIndex = -1;
+    anchor.focus({preventScroll:true});
+    anchor.scrollIntoView({block:'center'});
   }, $('#notifications-status'));
 };
 $('#notifications-push').onclick = event => run(event.currentTarget, async () => {
