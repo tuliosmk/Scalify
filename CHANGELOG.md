@@ -1,5 +1,9 @@
 # Histórico do Scalify
 
+## 0.3.14
+
+- Um aviso antigo de escala explica quando a atribuição foi alterada ou cancelada e evita destacar a função de outra pessoa.
+
 ## 0.3.13
 
 - A tela de criação de senha tem controles independentes de Mostrar e Ocultar dentro de cada campo.

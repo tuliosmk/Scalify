@@ -1183,6 +1183,16 @@ function notificationSwap(item) {
   return matches.length === 1 ? matches[0].id : null;
 }
 
+function notificationAssignment(item, row, account) {
+  if (!row || row.owner !== account) return false;
+  const kind = item.id.split(':', 1)[0];
+  const key = kind + ':' + row.id + ':' + assignmentVersion(row);
+  if (kind === 'cancel') return Boolean(row.cancelled) && item.id === key;
+  if (row.cancelled) return false;
+  if (kind === 'reminder') return item.id === key + ':' + account;
+  return ['publication', 'confirm', 'swap'].includes(kind) && item.id === key;
+}
+
 const notificationClock = new Intl.DateTimeFormat('pt-BR', {
   timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
@@ -1282,18 +1292,22 @@ $('#notifications-items').onclick = event => {
       anchor = document.querySelector(`[data-notification-swap="${CSS.escape(swap)}"]`);
     } else {
       const row = state.rows.find(entry => entry.id === item.row);
-      if (row) {
-        $('#month').value = row.date.slice(0,7);
-        if (row.date < state.today) {
+      const date = item.schedule?.date ?? row?.date;
+      const available = notificationAssignment(item, row, state.user.id);
+      if (date) {
+        $('#month').value = date.slice(0,7);
+        if (date < state.today) {
           $('#show-past').checked = true;
-          notice('As escalas passadas foram reexibidas para abrir esta atribuição.');
+          if (available) notice('As escalas passadas foram reexibidas para abrir esta atribuição.');
         }
         $('#month').dispatchEvent(new Event('input'));
+      }
+      if (available) {
         anchor = document.querySelector(`[data-notification-row="${CSS.escape(row.id)}"]`);
       }
     }
     if (!anchor) {
-      notice(swap ? 'O pedido de troca deste aviso está indisponível.' : 'A atribuição deste aviso está indisponível.');
+      notice(swap ? 'O pedido de troca deste aviso está indisponível.' : 'A atribuição deste aviso foi alterada, cancelada ou está indisponível.');
       return;
     }
     anchor.classList.add('notification-target');
