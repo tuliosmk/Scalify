@@ -15,7 +15,7 @@ TZ = ZoneInfo('America/Sao_Paulo')
 REGULAR = {'Quinta Noite': '20:00', 'Domingo Manhã': '10:00',
            'Domingo Tarde': '17:00', 'Domingo Noite': '19:30'}
 PUSH_HOSTS = {'fcm.googleapis.com', 'updates.push.services.mozilla.com', 'web.push.apple.com'}
-EVENT_ACTIONS = {'publish', 'approve', 'edit_assignment', 'review_direct_change', 'restore_assignment'}
+EVENT_ACTIONS = {'publish', 'approve', 'edit_assignment', 'review_direct_change', 'restore_assignment', 'cancel_assignment'}
 
 
 def endpoint(value):
@@ -65,10 +65,19 @@ def after_action(path, data, state, token, action):
     for row in state['rows']:
         old = before.get(row['id'])
         current = (row.get('owner'), row.get('assignment_version'), bool(row.get('cancelled')))
-        if old == current or current[2] or not current[0]:
+        if old == current:
             continue
         version = current[1] or row['id']
         key = row['id'] + ':' + version
+        if path == 'cancel_assignment':
+            emit(state, current[0], 'cancel:' + key, 'Atividade cancelada',
+                 'Sua atribuição foi cancelada. Confira a escala atualizada.', row, now)
+            continue
+        if current[2]:
+            continue
+        if old and old[0] != current[0] and (path == 'publish' or replacement):
+            emit(state, old[0], 'removed:' + key, 'Atribuição alterada',
+                 'Você foi removido desta atividade. Confira a escala atualizada.', row, now)
         if path == 'publish':
             emit(state, current[0], 'publication:' + key, 'Escala publicada',
                  'Você tem uma nova atribuição. Abra a escala para confirmar.', row, now)
@@ -160,7 +169,7 @@ def claim(state):
     rows = {row['id']: row for row in state['rows']}
     for key, job in list(queue.items()):
         row = rows.get(job['item']['row'])
-        if not row or row.get('cancelled') or (row.get('assignment_version') or row['id']) != job['version']:
+        if not row or bool(row.get('cancelled')) != job['item']['id'].startswith('cancel:') or (row.get('assignment_version') or row['id']) != job['version']:
             del queue[key]
             continue
         target = devices.get(job['device'])
@@ -190,8 +199,11 @@ def send(subscription, private, item):
                     ttl=120, timeout=6, requests_session=session)
             return 'done'
         except WebPushException as error:
-            return 'expired' if error.response is not None and error.response.status_code in (404, 410) else 'retry'
-        except requests.RequestException:
+            status = error.response.status_code if error.response is not None else None
+            print(f'Web Push recusado pelo provedor (HTTP {status or "indisponível"}).', flush=True)
+            return 'expired' if status in (404, 410) else 'retry'
+        except requests.RequestException as error:
+            print('Falha de transporte Web Push: ' + type(error).__name__, flush=True)
             return 'retry'
 
 

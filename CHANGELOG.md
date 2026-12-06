@@ -1,5 +1,11 @@
 # Histórico do Scalify
 
+## 0.3.7
+
+- Notifica os voluntários sobre cancelamento ou substituição de atribuições publicadas.
+- Destaca o card e a função ao abrir um aviso em Escalas.
+- Atualiza inscrições Web Push vinculadas a uma chave anterior e registra falhas de entrega no servidor.
+
 ## 0.3.6
 
 - A Central abre e destaca o pedido aprovado no Mural, ou a atribuição correspondente em Escalas. Abrir uma solicitação deixa a confirmação a cargo do voluntário.

@@ -319,7 +319,7 @@ function render() {
       <form id="login"><label>Usuário<input name="login" autocomplete="username" placeholder="Seu usuário" required></label>
       <label>Senha<input type="password" name="password" autocomplete="current-password" placeholder="Sua senha" required></label>
       <button class="primary">Entrar</button><p class="form-error status error" role="alert"></p></form>
-      ${state.demo ? '<p class="meta">Teste com admin, rebeca ou cassia. Senha de demonstração: teste1234.</p>' : ''}</section>`;
+      ${state.demo ? '<p class="meta">Teste com admin, rebeca ou cassia. Use a senha do seu ambiente de demonstração.</p>' : ''}</section>`;
     bind('login', async fields => { await api('login', {...fields, device:localStorage.getItem('scalify.push.device')}); active = 'schedule'; await refresh(); });
     return;
   }
@@ -1034,7 +1034,7 @@ function showNotifications() {
   const markup = items.map(item => `<article class="notification-item">
     <strong>${escape(item.title)}${item.read ? '' : '<span class="notification-dot" aria-label="Não lida"></span>'}</strong>
     <p class="meta">${escape(item.body)}</p>
-    <button type="button" data-notice-id="${escape(item.id)}">${notificationSwap(item) ? 'Ver troca' : item.title === 'Confirmação solicitada' ? 'Confirmar atribuição' : 'Abrir escala'}</button>
+    <button type="button" data-notice-id="${escape(item.id)}">${notificationSwap(item) ? 'Ver troca' : item.title === 'Confirmação solicitada' ? 'Ver atribuição' : 'Abrir escala'}</button>
     ${item.read ? '' : `<button type="button" data-read-id="${escape(item.id)}">Marcar como lida</button>`}
   </article>`).join('') || '<p class="meta">Nenhuma notificação nesta lista.</p>';
   if (list.dataset.markup !== markup) {
@@ -1111,6 +1111,7 @@ $('#notifications-items').onclick = event => {
       return;
     }
     anchor.classList.add('notification-target');
+    if (!swap) anchor.closest('.schedule-card')?.classList.add('notification-target-card');
     anchor.tabIndex = -1;
     anchor.focus({preventScroll:true});
     anchor.scrollIntoView({block:'center'});
@@ -1133,11 +1134,19 @@ $('#notifications-push').onclick = event => run(event.currentTarget, async () =>
   const registration = await navigator.serviceWorker.getRegistration();
   if (!registration?.active) throw new Error('Recarregue o Scalify para ativar avisos.');
   const bytes = Uint8Array.from(atob(key.replace(/-/g,'+').replace(/_/g,'/') + '='.repeat((4-key.length%4)%4)), c => c.charCodeAt(0));
-  const subscription = await registration.pushManager.getSubscription() ||
-    await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
+  let subscription = await registration.pushManager.getSubscription();
+  if (subscription) {
+    const existingKey = new Uint8Array(subscription.options.applicationServerKey || []);
+    if (existingKey.length !== bytes.length || !existingKey.every((value, index) => value === bytes[index])) {
+      await subscription.unsubscribe();
+      subscription = null;
+    }
+  }
+  subscription ||= await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
   const {device} = await api('push_subscribe',subscription.toJSON());
   localStorage.setItem('scalify.push.device',device);
   showNotifications();
+  $('#notifications-status').textContent = 'Avisos ativados para esta conta neste dispositivo.';
 }, $('#notifications-status'));
 setInterval(() => {
   if (!document.hidden) fetchNotifications().catch(() => {});
