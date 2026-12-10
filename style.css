@@ -222,3 +222,23 @@ h1, h2, h3 { font-family: var(--font-display); }
 #brand-dark, :root:is([data-theme="Forest"], [data-theme="Midnight"]) #brand-light { display: none; }
 :root:is([data-theme="Forest"], [data-theme="Midnight"]) #brand-dark { display: block; }
 .ico svg, .person-with-avatar > svg { flex: none; vertical-align: middle; }
+
+.brand { position: sticky; top: 0; z-index: 20; }
+.schedule-filters { position: sticky; top: var(--app-header-height, 0px); z-index: 10; }
+#schedule-filter-toggle, #mobile-nav-toggle { display: none; }
+#mobile-nav { margin: 0 auto 0 0; height: 100dvh; max-height: none; width: min(320px, 90vw); border-radius: 0 16px 16px 0; }
+#mobile-nav header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#mobile-nav-items { display: grid; padding: 16px; }
+@media (max-width: 767px) {
+  #nav { display: none; }
+  #mobile-nav-toggle:not([hidden]), #schedule-filter-toggle { display: inline-flex; align-items: center; }
+  .schedule-filters { background: var(--p); padding-block: 6px; }
+  #schedule-filter-toggle[aria-expanded="false"] + .tools { display: none; }
+  #schedule-filters { max-height: 45dvh; overflow-y: auto; }
+}
+@media (max-height: 420px) {
+  .brand, .schedule-filters { position: static; }
+}
+@media print {
+  .schedule-filters, #mobile-nav-toggle { display: none !important; }
+}

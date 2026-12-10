@@ -1,5 +1,10 @@
 # Histórico do Scalify
 
+## 0.4.1
+
+- Menu lateral no celular, navegação horizontal no desktop e cabeçalho e filtros fixos nas Escalas.
+- Busca nas escalas por vários termos, incluindo data, culto, função e pessoa.
+
 ## 0.4.0
 
 - Seis temas visuais com escolha pessoal, tipografia Manrope e Inter e marca oficial adaptada ao tema.
