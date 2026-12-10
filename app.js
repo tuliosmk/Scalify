@@ -550,7 +550,14 @@ function bind(id, fn) {
 
 const assignmentVersion = row => row.assignment_version || row.id;
 
+function eligibleSwapRows() {
+  const openRows = new Set(state.requests.filter(request => request.status === 'open').map(request => request.row.id));
+  return state.rows.filter(row => !row.cancelled && row.owner === state.user.id &&
+    row.date >= state.today && !openRows.has(row.id));
+}
+
 function schedule(admin, canManage) {
+  const swapRows = new Set(eligibleSwapRows().map(row => row.id));
   const rows = [...state.rows].sort((a,b) => a.date.localeCompare(b.date));
   const months = [...new Set(rows.map(row => row.date.slice(0,7)))];
   const events = [...new Set(rows.map(row => row.event))];
@@ -656,7 +663,10 @@ function schedule(admin, canManage) {
               ${mine ? '<span class="assignment-label">Sua atribuição</span>' : ''}
               <span class="pill ${row.cancelled ? 'pill--outdated' : row.confirmation ? 'pill--approved' : 'pill--open'}">
                 ${row.cancelled ? 'Cancelada' : row.confirmation ? 'Confirmado' : 'Pendente'}</span>
-              ${mine && row.date >= state.today && !row.cancelled && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
+              <span class="assignment-actions">
+                ${mine && row.date >= state.today && !row.cancelled && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
+                ${swapRows.has(row.id) ? `<button type="button" data-request-swap="${escape(row.id)}">Solicitar troca</button>` : ''}
+              </span>
             </span></li>`;
           }).join('') || '<li><span></span><span class="meta">Nenhuma atividade ativa neste culto.</span></li>'}</ul>${cancelledSummary ? '</details>' : ''}</article>`;
       });
@@ -664,6 +674,17 @@ function schedule(admin, canManage) {
     }).join('') || `<p class="card panel meta">${hasMatchingPast
       ? 'Ative “Reexibir escalas passadas” para consultar o histórico.'
       : 'Nenhuma escala encontrada.'}</p>`;
+    $('#calendar').querySelectorAll('[data-request-swap]').forEach(button => {
+      button.onclick = () => {
+        active = 'wall';
+        render();
+        const form = $('#request');
+        if (!form) return;
+        form.elements.id.value = button.dataset.requestSwap;
+        form.elements.reason.focus();
+        form.scrollIntoView({block:'center'});
+      };
+    });
     $('#calendar').querySelectorAll('[data-confirm-assignment]').forEach(button => {
       button.onclick = () => {
         const row = rows.find(item => item.id === button.dataset.confirmAssignment);
@@ -963,8 +984,7 @@ function importView() {
 }
 
 function wall(admin) {
-  const own = state.rows.filter(row=>!row.cancelled && row.owner===state.user.id && row.date>=state.today &&
-    !state.requests.some(request=>request.status==='open' && request.row.id===row.id));
+  const own = eligibleSwapRows();
   const skills = new Set((state.user.skills || []).map(normalize));
   const qualifiedFor = role => skills.has(normalize(role));
   const status = {open:'Aberto', approved:'Aprovado', rejected:'Recusado', outdated:'Atribuição substituída', cancelled:'Atividade cancelada'};
