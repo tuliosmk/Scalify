@@ -1,5 +1,10 @@
 # Histórico do Scalify
 
+## 0.3.16
+
+- O Mural de Trocas mostra a data e a hora registradas na aprovação.
+- Eventos sem atribuições ativas saem da lista padrão. O filtro de eventos cancelados permite consultar o histórico e recuperar atividades com a permissão existente.
+
 ## 0.3.15
 
 - Admins e supervisores podem cancelar todas as atribuições ativas do card de um evento em uma única ação.
