@@ -1,11 +1,15 @@
 # Histórico do Scalify
 
+## 0.4.2
+
+- No celular, abra o menu ao lado da logo e use a busca e os filtros direto na tela de Escalas.
+
 ## 0.4.1
 
-- O tema é aplicado imediatamente e a preferência é salva em segundo plano.
+- O tema muda na hora e sua escolha fica salva no perfil.
 
-- Menu lateral no celular, navegação horizontal no desktop e cabeçalho e filtros fixos nas Escalas.
-- Busca nas escalas por vários termos, incluindo data, culto, função e pessoa.
+- No celular, abra o menu para ir de Escalas ao Mural de Trocas. Os filtros ficam acessíveis enquanto você rola a lista.
+- Encontre uma escala buscando por data, culto, função ou nome.
 
 ## 0.4.0
 
@@ -48,7 +52,7 @@
 
 - O seletor exibe Claro ou Escuro de acordo com o tema ativo.
 - A confirmação fica disponível para atribuições de hoje ou futuras. Atribuições passadas sem confirmação continuam pendentes no histórico.
-- Na primeira inicialização local em modo demonstração, a senha é informada no terminal ou pela variável SCALIFY_DEMO_PASSWORD.
+- Melhorias de segurança.
 
 ## 0.3.9
 
@@ -58,13 +62,13 @@
 ## 0.3.8
 
 - Exibe a data e a hora de cada aviso na Central, no horário de São Paulo.
-- Envia um push de teste ao ativar os avisos do dispositivo e registra a aceitação pelo provedor.
+- Ao ativar os avisos no celular, você pode receber uma notificação de teste.
 
 ## 0.3.7
 
 - Notifica os voluntários sobre cancelamento ou substituição de atribuições publicadas.
 - Destaca o card e a função ao abrir um aviso em Escalas.
-- Atualiza inscrições Web Push vinculadas a uma chave anterior e registra falhas de entrega no servidor.
+- Correções na entrega de notificações.
 
 ## 0.3.6
 
@@ -72,7 +76,7 @@
 
 ## 0.3.5
 
-- Changelog com resumo na primeira entrada e histórico completo sob demanda. A Central e o changelog rolam por dentro no celular e preservam a posição de Escalas.
+- Veja as novidades ao entrar e consulte o histórico de versões quando quiser.
 
 ## 0.3.4
 
