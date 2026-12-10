@@ -1,5 +1,9 @@
 # Histórico do Scalify
 
+## 0.4.5
+
+- Peça uma troca pelo card da sua escala. A atribuição já vem selecionada no formulário.
+
 ## 0.4.4
 
 - Confira as escalas e os pedidos de troca em cartões com espaçamento mais consistente.

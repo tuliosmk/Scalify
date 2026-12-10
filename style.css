@@ -336,3 +336,6 @@ main button, dialog button { border-radius: var(--radius-button); }
     min-height: var(--touch-height);
   }
 }
+
+.assignment-actions:has(button) { display: flex; align-items: center; flex-wrap: wrap; gap: var(--row-gap, 8px); margin-top: 6px; }
+.assignment-actions:not(:has(button)) { display: none; }
