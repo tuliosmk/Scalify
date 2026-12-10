@@ -1,5 +1,9 @@
 # Histórico do Scalify
 
+## 0.3.17
+
+- O histórico de eventos cancelados exibe um resumo para a equipe autorizada, com total de atribuições, detalhes e acesso à reativação nas datas permitidas.
+
 ## 0.3.16
 
 - O Mural de Trocas mostra a data e a hora registradas na aprovação.

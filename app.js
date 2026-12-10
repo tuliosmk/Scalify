@@ -523,7 +523,9 @@ function schedule(admin, canManage) {
         const cardRows = rows.filter(row => row.date === date && row.event === event);
         const cancelledCount = cardRows.filter(row => row.cancelled).length;
         const activeCount = cardRows.length - cancelledCount;
-        const visibleRows = group.filter(row => !row.cancelled || row.owner === state.user.id);
+        const cancelledSummary = canManage && activeCount === 0;
+        const visibleRows = cancelledSummary ? cardRows : group.filter(row => !row.cancelled || row.owner === state.user.id);
+        const cancelledLabel = `${cancelledCount} ${cancelledCount === 1 ? 'atribuição cancelada' : 'atribuições canceladas'}`;
         return `<article class="card schedule-card ${/^culto/i.test(event)?'special':''}"><header>
           <div><time datetime="${date}">${day(date)}</time><h2>${escape(event)}</h2></div>
           ${canManage && date >= state.today ? `<details class="schedule-actions"><summary aria-label="Opções de ${escape(event)} em ${day(date)}">⋯</summary>
@@ -533,7 +535,10 @@ function schedule(admin, canManage) {
               <button type="button" data-schedule-action="cancel" data-card="${escape(group[0].id)}">Cancelar atividade</button>
               <button type="button" data-schedule-action="cancel-event" data-card="${escape(group[0].id)}">Cancelar evento completo</button>` : ''}
               ${cancelledCount ? `<button type="button" data-schedule-action="restore" data-card="${escape(group[0].id)}">Atividades canceladas (${cancelledCount})</button>` : ''}
-            </div></details>` : ''}</header><ul>
+            </div></details>` : ''}</header>
+          ${cancelledSummary ? `<details class="cancelled-event-summary">
+            <summary><span class="pill pill--outdated">Evento cancelado</span>
+              <span class="meta">${cancelledLabel} · Ver detalhes</span></summary>` : ''}<ul>
           ${visibleRows.map(row => {
             const mine = row.owner === state.user.id;
             return `<li data-notification-row="${escape(row.id)}"${mine ? ' class="own-assignment"' : ''}><span class="ico" aria-hidden="true">${icons[row.role] || '•'}</span><span>
@@ -543,7 +548,7 @@ function schedule(admin, canManage) {
                 ${row.cancelled ? 'Cancelada' : row.confirmation ? 'Confirmado' : 'Pendente'}</span>
               ${mine && row.date >= state.today && !row.cancelled && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
             </span></li>`;
-          }).join('') || '<li><span></span><span class="meta">Nenhuma atividade ativa neste culto.</span></li>'}</ul></article>`;
+          }).join('') || '<li><span></span><span class="meta">Nenhuma atividade ativa neste culto.</span></li>'}</ul>${cancelledSummary ? '</details>' : ''}</article>`;
       });
       return cards.length ? `<h2 class="month">${month(m)}</h2><div class="grid">${cards.join('')}</div>` : '';
     }).join('') || `<p class="card panel meta">${hasMatchingPast
@@ -1346,6 +1351,8 @@ $('#notifications-items').onclick = event => {
       notice(swap ? 'O pedido de troca deste aviso está indisponível.' : 'A atribuição deste aviso foi alterada, cancelada ou está indisponível.');
       return;
     }
+    const cancelledDetails = anchor.closest('.cancelled-event-summary');
+    if (cancelledDetails) cancelledDetails.open = true;
     anchor.classList.add('notification-target');
     if (!swap) anchor.closest('.schedule-card')?.classList.add('notification-target-card');
     anchor.tabIndex = -1;
