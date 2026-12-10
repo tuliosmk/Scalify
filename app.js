@@ -32,6 +32,8 @@ function arrangeHeaderActions() {
 desktopNavigation.addEventListener('change', ({matches}) => {
   if (matches && mobileNav.open) mobileNav.close();
   arrangeHeaderActions();
+  const filters = $('#schedule-filter-panel');
+  if (filters) filters.inert = !matches && !scheduleFiltersExpanded;
 });
 const icons = {
   "Redação": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" aria-hidden=\"true\" focusable=\"false\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M13 21h8\" /> <path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\" /> </svg>",
@@ -58,6 +60,7 @@ const hero = (title, subtitle) => `<section class="hero"><h1>${title}</h1><p>${s
 let state = {};
 let active = 'schedule';
 let compatibleOnly = false;
+let scheduleFiltersExpanded = true;
 
 const themes = new Set(['Pure', 'Forest', 'Lavender', 'Blossom', 'Midnight', 'Sage']);
 const themeField = $('#theme');
@@ -545,7 +548,8 @@ function schedule(admin, canManage) {
   const months = [...new Set(rows.map(row => row.date.slice(0,7)))];
   const events = [...new Set(rows.map(row => row.event))];
   screen.innerHTML = hero('Escala da Mídia','Consulte os cultos, turnos e funções por mês.') + `
-    <div class="schedule-filters">
+    <div class="schedule-filters" data-expanded="${scheduleFiltersExpanded}">
+    <div id="schedule-filter-panel" class="schedule-filter-panel" ${!desktopNavigation.matches && !scheduleFiltersExpanded ? 'inert' : ''}><div>
     <section id="schedule-filters" class="tools" aria-label="Filtros da escala">
       <label>Buscar<input type="search" id="search" placeholder="Pessoa, função ou culto"></label>
       <label>Mês<select id="month"><option value="">Todos os meses</option>${months.map(m=>`<option value="${m}">${month(m)}</option>`).join('')}</select></label>
@@ -554,7 +558,19 @@ function schedule(admin, canManage) {
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="mine" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Minhas atribuições</label>
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="show-past" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Reexibir escalas passadas</label>
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="show-cancelled-events" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Reexibir eventos cancelados</label>
-    </section></div><div id="direct-reviews"></div><div id="calendar"></div>`;
+    </section></div></div>
+    <button id="schedule-filter-toggle" type="button" aria-controls="schedule-filter-panel" aria-expanded="${scheduleFiltersExpanded}">
+      <span>${scheduleFiltersExpanded ? 'Ocultar filtros' : 'Mostrar filtros'}</span>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button></div><div id="direct-reviews"></div><div id="calendar"></div>`;
+  const filterToggle = $('#schedule-filter-toggle');
+  filterToggle.onclick = () => {
+    scheduleFiltersExpanded = !scheduleFiltersExpanded;
+    filterToggle.parentElement.dataset.expanded = String(scheduleFiltersExpanded);
+    filterToggle.setAttribute('aria-expanded', String(scheduleFiltersExpanded));
+    filterToggle.querySelector('span').textContent = scheduleFiltersExpanded ? 'Ocultar filtros' : 'Mostrar filtros';
+    $('#schedule-filter-panel').inert = !scheduleFiltersExpanded;
+  };
   const reviews = state.direct_reviews || [];
   if (reviews.length) {
     const labels = {pending:'Aguardando aprovação', approved:'Aprovado', rejected:'Recusado', outdated:'Desatualizado'};

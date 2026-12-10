@@ -1,5 +1,9 @@
 # Histórico do Scalify
 
+## 0.4.3
+
+- No celular, recolha os filtros para ver mais escalas na tela. Ao abrir de novo, sua busca continua aplicada.
+
 ## 0.4.2
 
 - No celular, abra o menu ao lado da logo e use a busca e os filtros direto na tela de Escalas.

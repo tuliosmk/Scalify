@@ -253,3 +253,29 @@ h1, h2, h3 { font-family: var(--font-display); }
   #mobile-nav-toggle { width: 44px; min-width: 44px; padding: 0; }
   #schedule-filters { max-height: 36dvh; }
 }
+
+#schedule-filter-toggle { display: none; }
+@media (max-width: 767px) {
+  .schedule-filter-panel {
+    display: grid;
+    grid-template-rows: 1fr;
+    transition: grid-template-rows var(--motion-duration, 220ms) var(--motion-easing, ease-in-out);
+  }
+  .schedule-filter-panel > div { min-height: 0; overflow: hidden; }
+  .schedule-filters[data-expanded="false"] .schedule-filter-panel { grid-template-rows: 0fr; }
+  #schedule-filter-toggle {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 4px 12px;
+    background: var(--surface-secondary);
+    color: var(--text);
+    border-color: var(--border);
+    font-size: var(--font-control, 14px);
+  }
+  #schedule-filter-toggle svg { transition: transform var(--motion-duration, 220ms) var(--motion-easing, ease-in-out); }
+  #schedule-filter-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+}
