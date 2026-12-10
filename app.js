@@ -676,13 +676,8 @@ function schedule(admin, canManage) {
       : 'Nenhuma escala encontrada.'}</p>`;
     $('#calendar').querySelectorAll('[data-request-swap]').forEach(button => {
       button.onclick = () => {
-        active = 'wall';
-        render();
-        const form = $('#request');
-        if (!form) return;
-        form.elements.id.value = button.dataset.requestSwap;
-        form.elements.reason.focus();
-        form.scrollIntoView({block:'center'});
+        const row = eligibleSwapRows().find(item => item.id === button.dataset.requestSwap);
+        if (row) openSwapRequest(row, button);
       };
     });
     $('#calendar').querySelectorAll('[data-confirm-assignment]').forEach(button => {
@@ -717,6 +712,58 @@ function schedule(admin, canManage) {
     $('#show-past').checked = filters.showPast;
     $('#show-cancelled-events').checked = filters.showCancelledEvents;
     $('#search').dispatchEvent(new Event('input'));
+  }
+
+  function openSwapRequest(row, opener) {
+    const panel = document.createElement('dialog');
+    panel.className = 'assignment-dialog scroll-dialog swap-request-dialog';
+    panel.setAttribute('aria-labelledby', 'swap-request-title');
+    panel.innerHTML = `<h2 id="swap-request-title">Solicitar troca</h2>
+      <form id="schedule-swap-request">
+        <div class="dialog-scroll-body">
+          <p class="meta">${escape(row.event)} · ${day(row.date)} · ${escape(row.role)}</p>
+          <label>Motivo da solicitação (opcional)
+            <textarea name="reason" rows="3" maxlength="280" placeholder="Informe o motivo da troca"></textarea>
+          </label>
+          <p class="meta">A escala só muda após a aprovação de uma conta autorizada.</p>
+          <p class="form-error status error" role="alert"></p>
+        </div>
+        <footer class="actions">
+          <button type="button" autofocus>Cancelar</button>
+          <button type="submit" class="primary">Solicitar troca</button>
+        </footer>
+      </form>`;
+    document.body.append(panel);
+    const form = panel.querySelector('form');
+    const cancel = form.querySelector('[type="button"]');
+    const submit = form.querySelector('[type="submit"]');
+    const reason = form.elements.reason;
+    cancel.onclick = () => panel.close();
+    panel.addEventListener('cancel', event => {
+      if (submit.disabled) event.preventDefault();
+    });
+    panel.addEventListener('close', () => {
+      panel.remove();
+      opener.focus({preventScroll:true});
+    }, {once:true});
+    bind(form.id, async ({reason: details}) => {
+      cancel.disabled = true;
+      reason.readOnly = true;
+      submit.textContent = 'Enviando…';
+      try {
+        await api('request', {id:row.id, reason:details});
+        panel.close();
+        // Keep the request unavailable locally even if reloading the calendar fails.
+        opener.hidden = true;
+        await reloadCalendar();
+        showToast('Pedido aberto no mural.');
+      } finally {
+        reason.readOnly = false;
+        cancel.disabled = false;
+        submit.textContent = 'Solicitar troca';
+      }
+    });
+    openScrollableDialog(panel);
   }
 
   function openAssignmentEditor(cardRow, isSwap, opener) {
@@ -1305,16 +1352,52 @@ function settings(admin) {
 
 }
 
-nav.onclick = mobileNavItems.onclick = event => {
+function showLoadingView(title) {
+  screen.classList.remove('view-enter');
+  screen.innerHTML = `<h1>${escape(title)}</h1>
+    <p class="meta" role="status">Carregando…</p>
+    <div class="grid" aria-hidden="true">${Array.from({length:4}, () => `
+      <div class="card panel stack loading-card">
+        <span class="skeleton"></span><span class="skeleton"></span>
+        <span class="skeleton"></span><span class="skeleton"></span>
+      </div>`).join('')}</div>`;
+}
+
+function animateView() {
+  screen.classList.add('view-enter');
+}
+
+let navigating = false;
+nav.onclick = mobileNavItems.onclick = async event => {
   const button = event.target.closest('[data-tab]');
-  if (!button) return;
-  run(button, async () => {
-    const fromMobile = mobileNav.open;
-    if (fromMobile) mobileNav.close();
-    active = button.dataset.tab;
-    await refresh();
-    if (!fromMobile) nav.querySelector('[aria-current="page"]')?.focus();
-  });
+  if (!button || navigating) return;
+  const fromMobile = mobileNav.open;
+  if (fromMobile) mobileNav.close();
+  const next = button.dataset.tab;
+  if (next === active) return;
+  const previous = active;
+  const previousContent = [...screen.childNodes];
+  navigating = true;
+  appHeader.inert = true;
+  notice();
+  showLoadingView(tabs[next]);
+  try {
+    state = await api('state');
+    active = next;
+    applyTheme();
+    render();
+    animateView();
+    window.scrollTo({top:0, behavior:'instant'});
+  } catch (error) {
+    active = previous;
+    screen.replaceChildren(...previousContent);
+    notice(error.message, true);
+  } finally {
+    navigating = false;
+    appHeader.inert = false;
+    if (fromMobile) mobileNavToggle.focus({preventScroll:true});
+    else nav.querySelector('[aria-current="page"]')?.focus({preventScroll:true});
+  }
 };
 screen.onclick = event => {
   const button = event.target.closest('[data-action]');
@@ -1534,4 +1617,19 @@ setInterval(() => {
   if (!document.hidden) fetchNotifications().catch(() => {});
 }, 30000);
 
-refresh().catch(error => notice(error.message, true));
+async function start() {
+  showLoadingView('Painel de Escalas');
+  try {
+    await refresh();
+    animateView();
+  } catch (error) {
+    screen.innerHTML = `<section class="card panel stack">
+      <h1>Painel de Escalas</h1>
+      <p role="alert">Não foi possível carregar o Scalify.</p>
+      <button type="button">Tentar novamente</button>
+    </section>`;
+    screen.querySelector('button').onclick = start;
+  }
+}
+
+start();

@@ -1,5 +1,10 @@
 # Histórico do Scalify
 
+## 0.4.6
+
+- Solicite uma troca sem sair da tela de Escalas.
+- Veja quando uma tela está carregando e navegue com transições mais suaves.
+
 ## 0.4.5
 
 - Peça uma troca pelo card da sua escala. A atribuição já vem selecionada no formulário.
