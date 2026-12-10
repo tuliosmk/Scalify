@@ -8,6 +8,8 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 COPY app.js style.css index.html server.py notifications.py avatar_store.py cloud_store.py sample.json start.sh CHANGELOG.md scalify-icone-01.svg ./
 COPY manifest.webmanifest pwa.js sw.js scalify-192.png scalify-512.png ./
+COPY scalify-tokens.css ./
+COPY assets/ ./assets/
 USER scalify
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=12s --start-period=15s --retries=3 \

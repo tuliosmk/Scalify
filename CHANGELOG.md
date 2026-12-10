@@ -1,5 +1,9 @@
 # Histórico do Scalify
 
+## 0.4.0
+
+- Seis temas visuais com escolha pessoal, tipografia Manrope e Inter e marca oficial adaptada ao tema.
+
 ## 0.3.17
 
 - O histórico de eventos cancelados exibe um resumo para a equipe autorizada, com total de atribuições, detalhes e acesso à reativação nas datas permitidas.
