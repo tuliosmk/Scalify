@@ -3,6 +3,22 @@
 const $ = selector => document.querySelector(selector);
 const screen = $('#screen');
 const nav = $('#nav');
+const mobileNav = $('#mobile-nav');
+const mobileNavToggle = $('#mobile-nav-toggle');
+const mobileNavItems = $('#mobile-nav-items');
+const appHeader = $('.brand');
+new ResizeObserver(([entry]) => {
+  document.documentElement.style.setProperty('--app-header-height', `${entry.target.offsetHeight}px`);
+}).observe(appHeader);
+
+mobileNavToggle.onclick = () => openScrollableDialog(mobileNav);
+$('#mobile-nav-close').onclick = () => mobileNav.close();
+mobileNav.addEventListener('close', () => {
+  if (!mobileNavToggle.hidden && mobileNavToggle.offsetWidth) mobileNavToggle.focus();
+});
+matchMedia('(min-width: 768px)').addEventListener('change', ({matches}) => {
+  if (matches && mobileNav.open) mobileNav.close();
+});
 const icons = {
   "Redação": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" aria-hidden=\"true\" focusable=\"false\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M13 21h8\" /> <path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\" /> </svg>",
   "Foto": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" aria-hidden=\"true\" focusable=\"false\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z\" /> <circle cx=\"12\" cy=\"13\" r=\"3\" /> </svg>",
@@ -32,15 +48,40 @@ let compatibleOnly = false;
 const themes = new Set(['Pure', 'Forest', 'Lavender', 'Blossom', 'Midnight', 'Sage']);
 const themeField = $('#theme');
 let localTheme;
+let pendingTheme;
 try { localTheme = localStorage.getItem('scalify-theme'); } catch {}
 function applyTheme() {
-  const saved = state.user ? state.theme : localTheme;
+  const saved = state.user
+    ? (pendingTheme?.account === state.user.id ? pendingTheme.selected : state.theme)
+    : localTheme;
   const migrated = saved === 'dark' ? 'Forest' : saved;
   const selected = themes.has(migrated) ? migrated : 'Pure';
   document.documentElement.dataset.theme = selected;
   themeField.value = selected;
 }
-themeField.onchange = async () => {
+
+async function saveTheme(change) {
+  try {
+    while (pendingTheme === change && state.user?.id === change.account) {
+      const selected = change.selected;
+      try {
+        await api('set_theme', {theme:selected});
+        if (state.user?.id === change.account) state.theme = selected;
+      } catch {
+        if (change.selected !== selected) continue;
+        if (state.user?.id === change.account) {
+          state.theme = selected;
+          notice('O tema foi aplicado, mas não foi salvo no perfil. Troque de tema para tentar salvar novamente.', true);
+        }
+      }
+      if (change.selected === selected) break;
+    }
+  } finally {
+    if (pendingTheme === change) pendingTheme = undefined;
+  }
+}
+
+themeField.onchange = () => {
   const selected = themeField.value;
   if (!state.user) {
     localTheme = selected;
@@ -48,16 +89,16 @@ themeField.onchange = async () => {
     applyTheme();
     return;
   }
-  themeField.disabled = true;
-  try {
-    await api('set_theme', {theme:selected});
-    state.theme = selected;
-  } catch (error) {
-    notice(error.message, true);
-  } finally {
-    themeField.disabled = false;
+  const account = state.user.id;
+  if (pendingTheme?.account === account) {
+    pendingTheme.selected = selected;
     applyTheme();
+    return;
   }
+  const change = {account, selected};
+  pendingTheme = change;
+  applyTheme();
+  void saveTheme(change);
 };
 applyTheme();
 
@@ -326,6 +367,8 @@ function render() {
   updateNotificationCount();
   $('.brand').classList.toggle('brand--login', !user);
   nav.hidden = !user || needsPassword;
+  mobileNavToggle.hidden = nav.hidden;
+  if (nav.hidden && mobileNav.open) mobileNav.close();
   const profile = $('#profile');
   const version = $('#release-version');
   profile.hidden = !user || needsPassword;
@@ -417,6 +460,7 @@ function render() {
   if (!canManage && active === 'settings') active = 'schedule';
   nav.innerHTML = Object.entries(tabs).filter(([key]) => canManage || key !== 'settings')
     .map(([key,label]) => `<button data-tab="${key}" ${active===key?'aria-current="page"':''}>${label}</button>`).join('');
+  mobileNavItems.innerHTML = nav.innerHTML;
   if (active === 'schedule') schedule(admin, canManage);
   if (active === 'wall') wall(admin);
   if (active === 'settings') settings(admin);
@@ -485,7 +529,8 @@ function schedule(admin, canManage) {
   const months = [...new Set(rows.map(row => row.date.slice(0,7)))];
   const events = [...new Set(rows.map(row => row.event))];
   screen.innerHTML = hero('Escala da Mídia','Consulte os cultos, turnos e funções por mês.') + `
-    <section class="tools" aria-label="Filtros da escala">
+    <div class="schedule-filters"><button id="schedule-filter-toggle" type="button" aria-expanded="false" aria-controls="schedule-filters">Filtros e busca</button>
+    <section id="schedule-filters" class="tools" aria-label="Filtros da escala">
       <label>Buscar<input type="search" id="search" placeholder="Pessoa, função ou culto"></label>
       <label>Mês<select id="month"><option value="">Todos os meses</option>${months.map(m=>`<option value="${m}">${month(m)}</option>`).join('')}</select></label>
       <label>Culto ou turno<select id="event"><option value="">Todos</option>${events.map(e=>`<option>${escape(e)}</option>`).join('')}</select></label>
@@ -493,7 +538,12 @@ function schedule(admin, canManage) {
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="mine" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Minhas atribuições</label>
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="show-past" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Reexibir escalas passadas</label>
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="show-cancelled-events" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Reexibir eventos cancelados</label>
-    </section><div id="direct-reviews"></div><div id="calendar"></div>`;
+    </section></div><div id="direct-reviews"></div><div id="calendar"></div>`;
+  const filtersToggle = $('#schedule-filter-toggle');
+  filtersToggle.onclick = () => {
+    const expanded = filtersToggle.getAttribute('aria-expanded') === 'true';
+    filtersToggle.setAttribute('aria-expanded', String(!expanded));
+  };
   const reviews = state.direct_reviews || [];
   if (reviews.length) {
     const labels = {pending:'Aguardando aprovação', approved:'Aprovado', rejected:'Recusado', outdated:'Desatualizado'};
@@ -517,7 +567,11 @@ function schedule(admin, canManage) {
   }
   const eventKey = row => JSON.stringify([row.date, row.event]);
   function filter() {
-    const search = normalize($('#search').value.trim());
+    const search = normalize($('#search').value.trim()).split(/\s+/).filter(Boolean);
+    const matchesSearch = row => {
+      const text = normalize([row.event, row.role, row.name, day(row.date)].join(' '));
+      return search.every(term => text.includes(term));
+    };
     const selectedMonth = $('#month').value;
     const event = $('#event').value;
     const showPast = $('#show-past').checked;
@@ -530,7 +584,7 @@ function schedule(admin, canManage) {
         ($('#mine')?.checked && row.owner !== state.user.id)) continue;
       if (row.cancelled && !canManage && row.owner !== state.user.id) continue;
       if (!showPast && row.date < state.today) {
-        hasMatchingPast ||= !search || normalize([row.event, row.role, row.name, day(row.date)].join(' ')).includes(search);
+        hasMatchingPast ||= matchesSearch(row);
         continue;
       }
       const key = eventKey(row);
@@ -538,8 +592,7 @@ function schedule(admin, canManage) {
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(row);
     }
-    const shown = [...groups.values()].filter(group => !search ||
-      group.some(row => normalize([row.event, row.role, row.name, day(row.date)].join(' ')).includes(search)));
+    const shown = [...groups.values()].filter(group => group.some(matchesSearch));
     $('#calendar').innerHTML = months.map(m => {
       const cards = shown.filter(group => group[0].date.startsWith(m)).map(group => {
         const {date,event} = group[0];
@@ -1198,13 +1251,15 @@ function settings(admin) {
 
 }
 
-nav.onclick = event => {
+nav.onclick = mobileNavItems.onclick = event => {
   const button = event.target.closest('[data-tab]');
   if (!button) return;
   run(button, async () => {
+    const fromMobile = mobileNav.open;
+    if (fromMobile) mobileNav.close();
     active = button.dataset.tab;
     await refresh();
-    nav.querySelector('[aria-current="page"]')?.focus();
+    if (!fromMobile) nav.querySelector('[aria-current="page"]')?.focus();
   });
 };
 screen.onclick = event => {
