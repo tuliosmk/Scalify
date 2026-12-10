@@ -16,8 +16,22 @@ $('#mobile-nav-close').onclick = () => mobileNav.close();
 mobileNav.addEventListener('close', () => {
   if (!mobileNavToggle.hidden && mobileNavToggle.offsetWidth) mobileNavToggle.focus();
 });
-matchMedia('(min-width: 768px)').addEventListener('change', ({matches}) => {
+const desktopNavigation = matchMedia('(min-width: 768px)');
+const headerActions = $('.brand-actions');
+const mobileNavActions = $('#mobile-nav-actions');
+function arrangeHeaderActions() {
+  const themePicker = $('.theme-picker');
+  const logoutButton = $('#logout');
+  if (!desktopNavigation.matches && !nav.hidden) {
+    if (themePicker.parentElement !== mobileNavActions) mobileNavActions.append(themePicker, logoutButton);
+  } else if (themePicker.parentElement !== headerActions) {
+    headerActions.prepend(themePicker);
+    headerActions.append(logoutButton);
+  }
+}
+desktopNavigation.addEventListener('change', ({matches}) => {
   if (matches && mobileNav.open) mobileNav.close();
+  arrangeHeaderActions();
 });
 const icons = {
   "Redação": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" aria-hidden=\"true\" focusable=\"false\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M13 21h8\" /> <path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\" /> </svg>",
@@ -368,6 +382,8 @@ function render() {
   $('.brand').classList.toggle('brand--login', !user);
   nav.hidden = !user || needsPassword;
   mobileNavToggle.hidden = nav.hidden;
+  appHeader.classList.toggle('brand--authenticated', !nav.hidden);
+  arrangeHeaderActions();
   if (nav.hidden && mobileNav.open) mobileNav.close();
   const profile = $('#profile');
   const version = $('#release-version');
@@ -529,7 +545,7 @@ function schedule(admin, canManage) {
   const months = [...new Set(rows.map(row => row.date.slice(0,7)))];
   const events = [...new Set(rows.map(row => row.event))];
   screen.innerHTML = hero('Escala da Mídia','Consulte os cultos, turnos e funções por mês.') + `
-    <div class="schedule-filters"><button id="schedule-filter-toggle" type="button" aria-expanded="false" aria-controls="schedule-filters">Filtros e busca</button>
+    <div class="schedule-filters">
     <section id="schedule-filters" class="tools" aria-label="Filtros da escala">
       <label>Buscar<input type="search" id="search" placeholder="Pessoa, função ou culto"></label>
       <label>Mês<select id="month"><option value="">Todos os meses</option>${months.map(m=>`<option value="${m}">${month(m)}</option>`).join('')}</select></label>
@@ -539,11 +555,6 @@ function schedule(admin, canManage) {
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="show-past" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Reexibir escalas passadas</label>
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="show-cancelled-events" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Reexibir eventos cancelados</label>
     </section></div><div id="direct-reviews"></div><div id="calendar"></div>`;
-  const filtersToggle = $('#schedule-filter-toggle');
-  filtersToggle.onclick = () => {
-    const expanded = filtersToggle.getAttribute('aria-expanded') === 'true';
-    filtersToggle.setAttribute('aria-expanded', String(!expanded));
-  };
   const reviews = state.direct_reviews || [];
   if (reviews.length) {
     const labels = {pending:'Aguardando aprovação', approved:'Aprovado', rejected:'Recusado', outdated:'Desatualizado'};
