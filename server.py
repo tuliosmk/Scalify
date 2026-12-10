@@ -25,6 +25,11 @@ ROOT = Path(__file__).resolve().parent
 COOKIE = 'vj_session'
 ROLES = ('Redação', 'Foto', 'Vídeo', 'Vídeo Reels', 'Vídeo TV', 'Designer', 'Supervisão')
 ASSETS = {'/scalify-icone-01.svg': ('scalify-icone-01.svg', 'image/svg+xml'),
+          '/scalify-tokens.css': ('scalify-tokens.css', 'text/css'),
+          '/scalify-logo-01.svg': ('assets/scalify-logo-01.svg', 'image/svg+xml'),
+          '/scalify-logo-dark.svg': ('assets/scalify-logo-dark.svg', 'image/svg+xml'),
+          '/manrope.woff2': ('assets/manrope.woff2', 'font/woff2'),
+          '/inter.woff2': ('assets/inter.woff2', 'font/woff2'),
           '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
           '/pwa.js': ('pwa.js', 'text/javascript'),
           '/sw.js': ('sw.js', 'text/javascript'),
@@ -578,8 +583,14 @@ def action(path, data, state, token):
         and sum(u['role'] == 'admin' and u['active'] for u in users) == 1)
     people = import_people(state, rows) if admin or supervisor else {}
     today = datetime.now(ZoneInfo('America/Sao_Paulo')).date().isoformat()
+    if path == 'set_theme':
+        theme = data.get('theme')
+        if theme not in ('Pure', 'Forest', 'Lavender', 'Blossom', 'Midnight', 'Sage'):
+            raise Problem('Selecione um tema disponível.')
+        user['theme'] = theme
+        return {}, None
     if path == 'state':
-        return dict(user=public(user), notifications=notifications.inbox(state, user['id']), rows=rows, requests=requests, today=today,
+        return dict(user=public(user), theme=user.get('theme'), notifications=notifications.inbox(state, user['id']), rows=rows, requests=requests, today=today,
                     avatars={u['id']: u['avatar'] for u in users if u['active'] and u.get('avatar')},
                     avatars_enabled=bool(avatar_store.credentials()[1]), releases=release_notes(), seen_release=user.get('seen_release'),
                     direct_reviews=visible_direct_reviews(state, user, admin, today),

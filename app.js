@@ -3,7 +3,15 @@
 const $ = selector => document.querySelector(selector);
 const screen = $('#screen');
 const nav = $('#nav');
-const icons = {'Redação':'✍️','Foto':'📸','Vídeo':'🎥','Vídeo Reels':'🎬','Vídeo TV':'📺','Designer':'🎨','Supervisão':'👨‍💼'};
+const icons = {
+  "Redação": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" aria-hidden=\"true\" focusable=\"false\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M13 21h8\" /> <path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\" /> </svg>",
+  "Foto": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" aria-hidden=\"true\" focusable=\"false\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z\" /> <circle cx=\"12\" cy=\"13\" r=\"3\" /> </svg>",
+  "Vídeo": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" aria-hidden=\"true\" focusable=\"false\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5\" /> <rect x=\"2\" y=\"6\" width=\"14\" height=\"12\" rx=\"2\" /> </svg>",
+  "Vídeo Reels": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" aria-hidden=\"true\" focusable=\"false\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"m12.296 3.464 3.02 3.956\" /> <path d=\"M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3z\" /> <path d=\"M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\" /> <path d=\"m6.18 5.276 3.1 3.899\" /> </svg>",
+  "Vídeo TV": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" aria-hidden=\"true\" focusable=\"false\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"m17 2-5 5-5-5\" /> <rect width=\"20\" height=\"15\" x=\"2\" y=\"7\" rx=\"2\" /> </svg>",
+  "Designer": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" aria-hidden=\"true\" focusable=\"false\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z\" /> <circle cx=\"13.5\" cy=\"6.5\" r=\".5\" fill=\"currentColor\" /> <circle cx=\"17.5\" cy=\"10.5\" r=\".5\" fill=\"currentColor\" /> <circle cx=\"6.5\" cy=\"12.5\" r=\".5\" fill=\"currentColor\" /> <circle cx=\"8.5\" cy=\"7.5\" r=\".5\" fill=\"currentColor\" /> </svg>",
+  "Supervisão": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" aria-hidden=\"true\" focusable=\"false\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" > <path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\" /> <path d=\"M16 3.128a4 4 0 0 1 0 7.744\" /> <path d=\"M22 21v-2a4 4 0 0 0-3-3.87\" /> <circle cx=\"9\" cy=\"7\" r=\"4\" /> </svg>"
+};
 const roleNames = {owner:'Owner', admin:'Administrador', supervisor:'Supervisor', volunteer:'Voluntário'};
 const administrators = new Set(['owner', 'admin']);
 const teamRoles = new Set(['volunteer', 'supervisor']);
@@ -21,22 +29,36 @@ let state = {};
 let active = 'schedule';
 let compatibleOnly = false;
 
-const preference = matchMedia('(prefers-color-scheme: dark)');
-let themeOverride;
-try { themeOverride = localStorage.getItem('scalify-theme'); } catch {}
+const themes = new Set(['Pure', 'Forest', 'Lavender', 'Blossom', 'Midnight', 'Sage']);
+const themeField = $('#theme');
+let localTheme;
+try { localTheme = localStorage.getItem('scalify-theme'); } catch {}
 function applyTheme() {
-  const dark = themeOverride ? themeOverride === 'dark' : preference.matches;
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  $('#theme').setAttribute('aria-checked', String(dark));
-  $('#theme-icon').textContent = dark ? '☾' : '☀';
-  $('#theme-label').textContent = dark ? 'Escuro' : 'Claro';
+  const saved = state.user ? state.theme : localTheme;
+  const migrated = saved === 'dark' ? 'Forest' : saved;
+  const selected = themes.has(migrated) ? migrated : 'Pure';
+  document.documentElement.dataset.theme = selected;
+  themeField.value = selected;
 }
-$('#theme').onclick = () => {
-  themeOverride = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-  try { localStorage.setItem('scalify-theme', themeOverride); } catch {}
-  applyTheme();
+themeField.onchange = async () => {
+  const selected = themeField.value;
+  if (!state.user) {
+    localTheme = selected;
+    try { localStorage.setItem('scalify-theme', selected); } catch {}
+    applyTheme();
+    return;
+  }
+  themeField.disabled = true;
+  try {
+    await api('set_theme', {theme:selected});
+    state.theme = selected;
+  } catch (error) {
+    notice(error.message, true);
+  } finally {
+    themeField.disabled = false;
+    applyTheme();
+  }
 };
-preference.addEventListener('change', applyTheme);
 applyTheme();
 
 const avatar = (id, name) => `<span class="avatar" aria-hidden="true">
@@ -284,6 +306,7 @@ async function run(button, fn, errorBox) {
 
 async function refresh(message) {
   state = await api('state');
+  applyTheme();
   render();
   notice(message);
   if (state.user?.must_change_password) return;

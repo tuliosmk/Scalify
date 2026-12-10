@@ -1,0 +1,124 @@
+/* Scalify Design System 1.0.0 — propostas técnicas identificadas */
+:root {
+  --font-display: 'Manrope', 'Inter', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-page: 28px; /* proposta técnica */
+  --font-card: 18px; /* proposta técnica */
+  --font-body-size: 16px; /* proposta técnica */
+  --font-control: 14px; /* proposta técnica */
+  --font-caption: 12px; /* proposta técnica */
+  --weight-normal: 400; /* proposta técnica */
+  --weight-medium: 500; /* proposta técnica */
+  --weight-semibold: 600; /* proposta técnica */
+  --weight-bold: 700; /* proposta técnica */
+  --space-base: 4px;
+  --card-padding: 12px;
+  --card-gap: 12px;
+  --row-gap: 8px;
+  --page-padding: 16px;
+  --radius-card: 24px;
+  --radius-button: 12px;
+  --radius-input: 8px;
+  --radius-toast: 16px;
+  --control-height: 36px;
+  --touch-height: 44px;
+  --icon-nav: 20px; /* proposta técnica */
+  --avatar-size: 32px; /* proposta técnica */
+  --shadow-card: 0 4px 16px rgba(0,0,0,.07);
+  --motion-duration: 220ms;
+  --motion-easing: ease-in-out;
+  --toast-duration: 4000ms;
+  --breakpoint-small: 375px;
+  --breakpoint-tablet: 640px;
+  --breakpoint-desktop: 1024px;
+  --breakpoint-wide: 1440px;
+  --breakpoint-ultrawide: 1920px;
+  --content-max: none;
+  --text-scale-mobile-max: 1.5;
+  --text-scale-desktop-max: 2; /* proposta técnica */
+}
+ :root, [data-theme="Pure"] {
+  --background: #F7F8FA;
+  --surface: #FFFFFF;
+  --surface-secondary: #F0F2F4;
+  --accent: #39745B;
+  --border: #E4E7EB;
+  --text: #202823;
+  --text-muted: #66716B;
+  --success: #347A53; /* proposta técnica */
+  --warning: #9A6B24; /* proposta técnica */
+  --error: #B64C55; /* proposta técnica */
+  --info: #426B9E; /* proposta técnica */
+  --neutral: #68737D; /* proposta técnica */
+}
+[data-theme="Forest"] {
+  --background: #101714;
+  --surface: #18231F;
+  --surface-secondary: #202E28;
+  --accent: #9AC8AB;
+  --border: #2C3C34;
+  --text: #EFF5F1;
+  --text-muted: #A1B4A9;
+  --success: #9BD4AE; /* proposta técnica */
+  --warning: #E8CB91; /* proposta técnica */
+  --error: #ECA0A8; /* proposta técnica */
+  --info: #A4C4ED; /* proposta técnica */
+  --neutral: #A1ABB5; /* proposta técnica */
+}
+[data-theme="Lavender"] {
+  --background: #F3EFF9;
+  --surface: #FCFAFF;
+  --surface-secondary: #E9E1F5;
+  --accent: #8065AC;
+  --border: #DED5EC;
+  --text: #332840;
+  --text-muted: #72647F;
+  --success: #347A53; /* proposta técnica */
+  --warning: #9A6B24; /* proposta técnica */
+  --error: #B64C55; /* proposta técnica */
+  --info: #426B9E; /* proposta técnica */
+  --neutral: #68737D; /* proposta técnica */
+}
+[data-theme="Blossom"] {
+  --background: #FCF0F3;
+  --surface: #FFFAFC;
+  --surface-secondary: #F5E0E8;
+  --accent: #B56787;
+  --border: #EDD6DF;
+  --text: #402C35;
+  --text-muted: #846674;
+  --success: #347A53; /* proposta técnica */
+  --warning: #9A6B24; /* proposta técnica */
+  --error: #B64C55; /* proposta técnica */
+  --info: #426B9E; /* proposta técnica */
+  --neutral: #68737D; /* proposta técnica */
+}
+[data-theme="Midnight"] {
+  --background: #000000;
+  --surface: #111111;
+  --surface-secondary: #1C1C1E;
+  --accent: #A8CFB5;
+  --border: #2C2C2E;
+  --text: #F5F5F7;
+  --text-muted: #A1A1A6;
+  --success: #9BD4AE; /* proposta técnica */
+  --warning: #E8CB91; /* proposta técnica */
+  --error: #ECA0A8; /* proposta técnica */
+  --info: #A4C4ED; /* proposta técnica */
+  --neutral: #A1ABB5; /* proposta técnica */
+}
+[data-theme="Sage"] {
+  --background: #EEF4EF;
+  --surface: #FAFDFB;
+  --surface-secondary: #E0EBE3;
+  --accent: #527C64;
+  --border: #D4E2D7;
+  --text: #293C30;
+  --text-muted: #607568;
+  --success: #347A53; /* proposta técnica */
+  --warning: #9A6B24; /* proposta técnica */
+  --error: #B64C55; /* proposta técnica */
+  --info: #426B9E; /* proposta técnica */
+  --neutral: #68737D; /* proposta técnica */
+}
+@media (prefers-reduced-motion: reduce) { :root { --motion-duration: 0ms; } }
