@@ -469,6 +469,7 @@ function schedule(admin, canManage) {
       ${admin ? '<button id="open-import" class="primary">Importar escala</button>' : ''}
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="mine" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Minhas atribuições</label>
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="show-past" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Reexibir escalas passadas</label>
+      <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="show-cancelled-events" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Reexibir eventos cancelados</label>
     </section><div id="direct-reviews"></div><div id="calendar"></div>`;
   const reviews = state.direct_reviews || [];
   if (reviews.length) {
@@ -491,11 +492,14 @@ function schedule(admin, canManage) {
       }, button.closest('article').querySelector('.form-error'));
     });
   }
+  const eventKey = row => JSON.stringify([row.date, row.event]);
   function filter() {
     const search = normalize($('#search').value.trim());
     const selectedMonth = $('#month').value;
     const event = $('#event').value;
     const showPast = $('#show-past').checked;
+    const showCancelledEvents = $('#show-cancelled-events').checked;
+    const activeEvents = new Set(rows.filter(row => !row.cancelled).map(eventKey));
     const groups = new Map();
     let hasMatchingPast = false;
     for (const row of rows) {
@@ -506,7 +510,8 @@ function schedule(admin, canManage) {
         hasMatchingPast ||= !search || normalize([row.event, row.role, row.name, day(row.date)].join(' ')).includes(search);
         continue;
       }
-      const key = JSON.stringify([row.date,row.event]);
+      const key = eventKey(row);
+      if (!showCancelledEvents && !activeEvents.has(key)) continue;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(row);
     }
@@ -569,11 +574,12 @@ function schedule(admin, canManage) {
 
   async function reloadCalendar(message) {
     const filters = {search:$('#search').value, month:$('#month').value, event:$('#event').value,
-      mine:$('#mine').checked, showPast:$('#show-past').checked};
+      mine:$('#mine').checked, showPast:$('#show-past').checked, showCancelledEvents:$('#show-cancelled-events').checked};
     await refresh(message);
     for (const key of ['search', 'month', 'event']) $('#' + key).value = filters[key];
     $('#mine').checked = filters.mine;
     $('#show-past').checked = filters.showPast;
+    $('#show-cancelled-events').checked = filters.showCancelledEvents;
     $('#search').dispatchEvent(new Event('input'));
   }
 
@@ -883,7 +889,7 @@ function wall(admin) {
         <h2>${day(row.date)} · ${escape(row.event)}</h2>
         <div class="person-with-avatar line">${avatar(request.owner,row.name)} ${icons[row.role]||''} ${escape(row.role)} · ${escape(row.name)}</div>
         ${request.reason?`<div class="meta line">${escape(request.reason)}</div>`:''}
-        ${request.approved?`<div class="own line">Assumiu: ${avatar(request.approved_id,request.approved)} ${escape(request.approved)} · Aprovação: ${escape(request.approved_by)}</div>`:''}
+        ${request.approved?`<div class="own line">Assumiu: ${avatar(request.approved_id,request.approved)} ${escape(request.approved)} · Aprovação: ${escape(request.approved_by)}${Number.isFinite(request.approved_at) ? ` · ${notificationTime(request.approved_at, '')}` : ''}</div>`:''}
         ${open?request.offers.map(offer=>`<div class="offer"><span class="line">${escape(offer.name)} · Oferta pendente</span>
           ${(admin && state.user.role === 'owner') || canDecideOffer(offer) ? `<button class="primary" data-action="approve" data-id="${request.id}" data-offer="${offer.id}">Aprovar</button>` : ''}
           ${canDecideOffer(offer) ? `<button data-action="reject_offer" data-id="${request.id}" data-offer="${offer.id}">Recusar oferta</button>` : ''}</div>`).join(''):''}
@@ -1227,12 +1233,12 @@ const notificationClock = new Intl.DateTimeFormat('pt-BR', {
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
 });
 
-function notificationTime(timestamp) {
+function notificationTime(timestamp, prefix = 'Aviso em ') {
   if (!Number.isFinite(timestamp)) return '';
   const date = new Date(timestamp * 1000);
   if (!Number.isFinite(date.getTime())) return '';
   const parts = Object.fromEntries(notificationClock.formatToParts(date).map(({type,value}) => [type,value]));
-  return `<time class="notification-time meta" datetime="${date.toISOString()}">Aviso em ${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}</time>`;
+  return `<time class="notification-time meta" datetime="${date.toISOString()}">${prefix}${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}</time>`;
 }
 
 function notificationSchedule(item, rowsById) {
@@ -1329,6 +1335,7 @@ $('#notifications-items').onclick = event => {
           $('#show-past').checked = true;
           if (available) notice('As escalas passadas foram reexibidas para abrir esta atribuição.');
         }
+        if (available && row.cancelled) $('#show-cancelled-events').checked = true;
         $('#month').dispatchEvent(new Event('input'));
       }
       if (available) {
