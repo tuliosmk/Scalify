@@ -2,6 +2,8 @@
 
 ## 0.4.1
 
+- O tema é aplicado imediatamente e a preferência é salva em segundo plano.
+
 - Menu lateral no celular, navegação horizontal no desktop e cabeçalho e filtros fixos nas Escalas.
 - Busca nas escalas por vários termos, incluindo data, culto, função e pessoa.
 
