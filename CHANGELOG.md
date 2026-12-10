@@ -1,5 +1,10 @@
 # Histórico do Scalify
 
+## 0.4.4
+
+- Confira as escalas e os pedidos de troca em cartões com espaçamento mais consistente.
+- No celular, os formulários de ação abrem pela parte de baixo da tela. Os avisos de salvamento mostram quanto tempo ficarão visíveis.
+
 ## 0.4.3
 
 - No celular, recolha os filtros para ver mais escalas na tela. Ao abrir de novo, sua busca continua aplicada.
