@@ -48,15 +48,40 @@ let compatibleOnly = false;
 const themes = new Set(['Pure', 'Forest', 'Lavender', 'Blossom', 'Midnight', 'Sage']);
 const themeField = $('#theme');
 let localTheme;
+let pendingTheme;
 try { localTheme = localStorage.getItem('scalify-theme'); } catch {}
 function applyTheme() {
-  const saved = state.user ? state.theme : localTheme;
+  const saved = state.user
+    ? (pendingTheme?.account === state.user.id ? pendingTheme.selected : state.theme)
+    : localTheme;
   const migrated = saved === 'dark' ? 'Forest' : saved;
   const selected = themes.has(migrated) ? migrated : 'Pure';
   document.documentElement.dataset.theme = selected;
   themeField.value = selected;
 }
-themeField.onchange = async () => {
+
+async function saveTheme(change) {
+  try {
+    while (pendingTheme === change && state.user?.id === change.account) {
+      const selected = change.selected;
+      try {
+        await api('set_theme', {theme:selected});
+        if (state.user?.id === change.account) state.theme = selected;
+      } catch {
+        if (change.selected !== selected) continue;
+        if (state.user?.id === change.account) {
+          state.theme = selected;
+          notice('O tema foi aplicado, mas não foi salvo no perfil. Troque de tema para tentar salvar novamente.', true);
+        }
+      }
+      if (change.selected === selected) break;
+    }
+  } finally {
+    if (pendingTheme === change) pendingTheme = undefined;
+  }
+}
+
+themeField.onchange = () => {
   const selected = themeField.value;
   if (!state.user) {
     localTheme = selected;
@@ -64,16 +89,16 @@ themeField.onchange = async () => {
     applyTheme();
     return;
   }
-  themeField.disabled = true;
-  try {
-    await api('set_theme', {theme:selected});
-    state.theme = selected;
-  } catch (error) {
-    notice(error.message, true);
-  } finally {
-    themeField.disabled = false;
+  const account = state.user.id;
+  if (pendingTheme?.account === account) {
+    pendingTheme.selected = selected;
     applyTheme();
+    return;
   }
+  const change = {account, selected};
+  pendingTheme = change;
+  applyTheme();
+  void saveTheme(change);
 };
 applyTheme();
 
