@@ -327,6 +327,7 @@ function notice(message = '', error = false) {
   $('#notice').classList.toggle('error', error);
 }
 
+const toastDurationMs = 4000;
 let toastTimer;
 
 function hideToast() {
@@ -334,6 +335,7 @@ function hideToast() {
   $('#settings-toast').hidden = true;
   $('#toast-message').replaceChildren();
   $('#toast-announcement').textContent = '';
+  $('#settings-toast .toast-progress')?.remove();
 }
 
 function showToast(title, detail) {
@@ -345,7 +347,12 @@ function showToast(title, detail) {
   $('#settings-toast').hidden = false;
   $('#toast-message').replaceChildren(titleNode, detailNode);
   $('#toast-announcement').textContent = title + '. ' + detail;
-  toastTimer = setTimeout(hideToast, 5000);
+  const progress = document.createElement('span');
+  progress.className = 'toast-progress';
+  progress.setAttribute('aria-hidden', 'true');
+  progress.style.setProperty('--toast-duration', `${toastDurationMs}ms`);
+  $('#settings-toast').append(progress);
+  toastTimer = setTimeout(hideToast, toastDurationMs);
 }
 
 $('#toast-dismiss').onclick = hideToast;
