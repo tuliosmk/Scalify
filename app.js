@@ -508,14 +508,16 @@ function render() {
     });
     return;
   }
-  const admin = administrators.has(user.role);
-  const canManage = admin || user.role === 'supervisor';
+  const scoped = Boolean(state.profile_permissions);
+  const role = scoped ? state.active_profile?.role : user.role;
+  const admin = administrators.has(role);
+  const canManage = admin || role === 'supervisor';
   if (!canManage && active === 'settings') active = 'schedule';
   nav.innerHTML = Object.entries(tabs).filter(([key]) => canManage || key !== 'settings')
     .map(([key,label]) => `<button data-tab="${key}" ${active===key?'aria-current="page"':''}>${label}</button>`).join('');
   mobileNavItems.innerHTML = nav.innerHTML;
-  if (active === 'schedule') schedule(admin, canManage);
-  if (active === 'wall') wall(admin);
+  if (active === 'schedule') schedule(admin, canManage && !scoped);
+  if (active === 'wall') wall(admin && !scoped);
   if (active === 'settings') settings(admin);
   if (active === 'profile') profileView();
 }
@@ -578,12 +580,15 @@ function bind(id, fn) {
 const assignmentVersion = row => row.assignment_version || row.id;
 
 function eligibleSwapRows() {
+  if (state.profile_permissions && !state.profile_permissions.confirm) return [];
   const openRows = new Set(state.requests.filter(request => request.status === 'open').map(request => request.row.id));
   return state.rows.filter(row => !row.cancelled && row.owner === state.user.id &&
     row.date >= state.today && !openRows.has(row.id));
 }
 
 function schedule(admin, canManage) {
+  const canImport = state.profile_permissions?.import ?? admin;
+  const canConfirm = state.profile_permissions?.confirm ?? true;
   const swapRows = new Set(eligibleSwapRows().map(row => row.id));
   const rows = [...state.rows].sort((a,b) => a.date.localeCompare(b.date));
   const months = [...new Set(rows.map(row => row.date.slice(0,7)))];
@@ -595,7 +600,7 @@ function schedule(admin, canManage) {
       <label>Buscar<input type="search" id="search" placeholder="Pessoa, função ou culto"></label>
       <label>Mês<select id="month"><option value="">Todos os meses</option>${months.map(m=>`<option value="${m}">${month(m)}</option>`).join('')}</select></label>
       <label>Culto ou turno<select id="event"><option value="">Todos</option>${events.map(e=>`<option>${escape(e)}</option>`).join('')}</select></label>
-      ${admin ? '<button id="open-import" class="primary">Importar escala</button>' : ''}
+      ${canImport ? '<button id="open-import" class="primary">Importar escala</button>' : ''}
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="mine" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Minhas atribuições</label>
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="show-past" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Reexibir escalas passadas</label>
       <label class="swap-filter"><span class="swap-switch"><input type="checkbox" role="switch" id="show-cancelled-events" aria-controls="calendar"><span class="swap-track" aria-hidden="true"></span></span>Reexibir eventos cancelados</label>
@@ -621,7 +626,7 @@ function schedule(admin, canManage) {
         ${item.changes.map(change => `<div>${day(change.date)} · ${escape(change.event)} · ${escape(change.role)}:
           ${escape(change.before)} → ${escape(change.after)}</div>`).join('')}
         ${item.reason ? `<p class="meta">${escape(item.reason)}</p>` : ''}
-        ${admin && item.status === 'pending' && (item.requester !== state.user.id || state.user.role === 'owner') ? `<div class="actions">
+        ${admin && !state.profile_permissions && item.status === 'pending' && (item.requester !== state.user.id || state.user.role === 'owner') ? `<div class="actions">
           <button class="primary" data-review="approved" data-review-id="${escape(item.id)}">Aprovar</button>
           ${item.requester !== state.user.id ? `<button data-review="rejected" data-review-id="${escape(item.id)}">Recusar</button>` : ''}</div>` : ''}
         <p class="form-error status error" role="alert"></p></article>`).join('')}</details>`;
@@ -691,7 +696,7 @@ function schedule(admin, canManage) {
               <span class="pill ${row.cancelled ? 'pill--outdated' : row.confirmation ? 'pill--approved' : 'pill--open'}">
                 ${row.cancelled ? 'Cancelada' : row.confirmation ? 'Confirmado' : 'Pendente'}</span>
               <span class="assignment-actions">
-                ${mine && row.date >= state.today && !row.cancelled && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
+                ${canConfirm && mine && row.date >= state.today && !row.cancelled && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
                 ${swapRows.has(row.id) ? `<button type="button" data-request-swap="${escape(row.id)}">Solicitar troca</button>` : ''}
               </span>
             </span></li>`;
@@ -947,7 +952,7 @@ function schedule(admin, canManage) {
   }
 
   for (const field of document.querySelectorAll('.tools input,.tools select')) field.oninput = filter;
-  if (admin) $('#open-import').onclick = importView;
+  if (canImport) $('#open-import').onclick = importView;
   filter();
 }
 
@@ -1100,7 +1105,7 @@ function wall(admin) {
         ${request.reason?`<div class="meta line">${escape(request.reason)}</div>`:''}
         ${request.approved?`<div class="own line">Assumiu: ${avatar(request.approved_id,request.approved)} ${escape(request.approved)} · Aprovação: ${escape(request.approved_by)}${Number.isFinite(request.approved_at) ? ` · ${notificationTime(request.approved_at, '')}` : ''}</div>`:''}
         ${open?request.offers.map(offer=>`<div class="offer"><span class="line">${escape(offer.name)} · Oferta pendente</span>
-          ${(admin && state.user.role === 'owner') || canDecideOffer(offer) ? `<button class="primary" data-action="approve" data-id="${request.id}" data-offer="${offer.id}">Aprovar</button>` : ''}
+          ${(state.profile_permissions ? offer.can_approve : (admin && state.user.role === 'owner') || canDecideOffer(offer)) ? `<button class="primary" data-action="approve" data-id="${request.id}" data-offer="${offer.id}">Aprovar</button>` : ''}
           ${canDecideOffer(offer) ? `<button data-action="reject_offer" data-id="${request.id}" data-offer="${offer.id}">Recusar oferta</button>` : ''}</div>`).join(''):''}
         <div class="actions">${canOffer?`<button class="primary" data-action="offer" data-id="${request.id}">Oferecer-me</button>`:''}
         ${offered && open ? '<span class="own">Oferta enviada · aguardando aprovação</span>' : ''}
