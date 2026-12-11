@@ -1424,7 +1424,10 @@ class Handler(BaseHTTPRequestHandler):
                     ]}
             return self.reply(200, json.dumps(body).encode())
         except OnboardingAuthError as error:
-            return self.reply(error.status, json.dumps({'error': str(error)}).encode())
+            body = {'error': str(error)}
+            if error.retry_after is not None:
+                body['retry_after'] = error.retry_after
+            return self.reply(error.status, json.dumps(body).encode())
         except ValueError as error:
             return self.reply(400, json.dumps({'error': str(error) if isinstance(error, OnboardingError)
                                                 else 'Confira os campos enviados.'}).encode())

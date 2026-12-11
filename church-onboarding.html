@@ -43,6 +43,8 @@
         <h2>Confirme seu e-mail</h2>
         <label>Código do e-mail <input name="token" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label>
         <button class="primary" type="submit">Confirmar código</button>
+        <button id="resend-code" type="button" disabled>Reenviar código</button>
+        <p class="meta" id="resend-hint"></p>
       </form>
       <form id="create-church" hidden>
         <h2>Criar uma igreja</h2>

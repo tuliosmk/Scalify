@@ -10,9 +10,10 @@ from uuid import UUID
 
 
 class OnboardingAuthError(ValueError):
-    def __init__(self, message, status):
+    def __init__(self, message, status, retry_after=None):
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -91,8 +92,13 @@ def email_login(project_ref, publishable_key, email, token=None):
             session = json.loads(payload)
             return session["access_token"]
     except HTTPError as error:
+        if error.code == 429:
+            retry = error.headers.get("Retry-After", "") if error.headers else ""
+            wait = int(retry) if re.fullmatch(r"[0-9]{1,5}", retry) else 60
+            raise OnboardingAuthError("Muitas tentativas. Aguarde para tentar novamente.", 429, max(60, wait)) from error
         if token is None:
-            if 400 <= error.code < 500:
+            if error.code in (400, 403, 422):
+                # Preserve a neutral response for sign-in addresses the provider does not accept.
                 return None
         elif error.code in (400, 401, 403, 422):
             raise OnboardingAuthError("Código de acesso inválido ou expirado.", 401) from error
