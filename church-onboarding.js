@@ -7,6 +7,8 @@ const status = document.querySelector("#onboarding-status");
 let config;
 let action;
 let email;
+let registration;
+let identifier;
 let accessToken;
 
 function show(element, message = "") {
@@ -62,34 +64,54 @@ choice.addEventListener("click", event => {
   const button = event.target.closest("[data-action]");
   if (!button) return;
   action = button.dataset.action;
+  if (action === "login") {
+    show(document.querySelector("#request-login"));
+    return;
+  }
+  if (accessToken) {
+    show(document.getElementById(action));
+    return;
+  }
   document.querySelector("#chosen-action").textContent = button.textContent;
   show(document.querySelector("#request-code"));
 });
 
 restart.addEventListener("click", () => {
-  accessToken = email = action = undefined;
+  accessToken = email = action = registration = identifier = undefined;
   for (const form of forms) form.reset();
   show(choice);
 });
 
 onSubmit("request-code", async fields => {
-  email = fields.email.trim();
+  const {email: submittedEmail, ...profile} = fields;
+  email = submittedEmail.trim();
+  registration = profile;
   await auth("otp", {email, create_user: true});
   show(document.querySelector("#verify-code"), "Enviamos um código ao seu e-mail.");
 });
 
+onSubmit("request-login", async fields => {
+  identifier = fields.identifier.trim();
+  await jsonRequest("/api/onboarding/request-login", {}, {identifier});
+  show(document.querySelector("#verify-code"), "Se a conta estiver cadastrada, o código chegará ao e-mail vinculado.");
+});
+
 onSubmit("verify-code", async ({token}) => {
-  const session = await auth("verify", {email, token, type: "email"});
+  token = token.trim();
+  const session = action === "login"
+    ? await jsonRequest("/api/onboarding/verify-login", {}, {identifier, token})
+    : await auth("verify", {email, token, type: "email"});
   if (!session.access_token) throw new Error("Não foi possível confirmar a sessão.");
   accessToken = session.access_token;
   try {
     await onboarding("session", {});
+    if (registration) await onboarding("register-profile", registration);
   } catch (error) {
     accessToken = undefined;
-    show(document.querySelector("#request-code"));
+    show(document.querySelector(action === "login" ? "#request-login" : "#request-code"));
     throw error;
   }
-  show(document.getElementById(action));
+  show(action === "login" ? choice : document.getElementById(action));
 });
 
 for (const [id, success] of [
@@ -98,7 +120,7 @@ for (const [id, success] of [
 ]) {
   onSubmit(id, async fields => {
     await onboarding(id, Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, value.trim()])));
-    accessToken = email = action = undefined;
+    accessToken = email = action = registration = identifier = undefined;
     for (const form of forms) form.reset();
     show(null, success);
     restart.focus();
