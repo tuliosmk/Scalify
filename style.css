@@ -418,7 +418,7 @@ main button, dialog button { border-radius: var(--radius-button); }
   #active-profile:not([hidden]) {
     grid-row: 2;
     grid-column: 2 / -1;
-    justify-self: start;
+    justify-self: end;
     inline-size: 148px;
     max-inline-size: 100%;
   }
