@@ -20,11 +20,21 @@
       <div id="choose-action" class="actions" hidden>
         <button type="button" data-action="create-church">Criar uma igreja</button>
         <button type="button" data-action="accept-invite">Entrar com código</button>
+        <button type="button" data-action="login">Acessar minha conta</button>
       </div>
       <form id="request-code" hidden>
         <h2 id="chosen-action"></h2>
+        <label>Nome <input name="first_name" autocomplete="given-name" maxlength="160" required></label>
+        <label>Sobrenome <input name="last_name" autocomplete="family-name" maxlength="160" required></label>
+        <label>WhatsApp com DDD <input name="whatsapp" type="tel" autocomplete="tel" maxlength="30" required></label>
+        <label>Usuário de login <input name="login_name" autocomplete="username" pattern="[A-Za-z][A-Za-z0-9_.\-]{2,31}" minlength="3" maxlength="32" required></label>
         <label>E-mail <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
         <button class="primary" type="submit">Enviar código por e-mail</button>
+      </form>
+      <form id="request-login" hidden>
+        <h2>Acessar minha conta</h2>
+        <label>E-mail, WhatsApp ou usuário <input name="identifier" autocomplete="username" maxlength="254" required></label>
+        <button class="primary" type="submit">Enviar código de acesso</button>
       </form>
       <form id="verify-code" hidden>
         <h2>Confirme seu e-mail</h2>
