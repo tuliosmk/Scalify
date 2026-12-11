@@ -57,3 +57,47 @@ def resolve_church_profile(db, account_id, church_id, department_id, role):
         ):
             return profile
     raise OnboardingError("Perfil indisponível.")
+
+
+def published_schedule(db, account_id, church_id, department_id, role):
+    """List published events in the requested, currently granted profile."""
+    profile = resolve_church_profile(db, account_id, church_id, department_id, role)
+    rows = db.execute(
+        """
+        SELECT e.department_id, e.id, e.event_date, e.title, d.name, a.duty,
+               p.first_name, p.last_name, a.account_id = %s AS is_own
+        FROM scalify_onboarding.schedule_events e
+        JOIN scalify_onboarding.departments d
+          ON (d.church_id, d.id) = (e.church_id, e.department_id)
+        LEFT JOIN scalify_onboarding.schedule_assignments a
+          ON (a.church_id, a.department_id, a.event_id) = (e.church_id, e.department_id, e.id)
+        LEFT JOIN scalify_onboarding.account_profiles p ON p.account_id = a.account_id
+        WHERE e.church_id = %s AND e.published_at <= statement_timestamp()
+          AND (
+              (%s = 'admin' AND EXISTS (
+                  SELECT 1 FROM scalify_onboarding.church_admins g
+                  WHERE g.church_id = e.church_id AND g.account_id = %s
+              )) OR (e.department_id = %s AND EXISTS (
+                  SELECT 1 FROM scalify_onboarding.department_roles g
+                  WHERE (g.church_id, g.department_id) = (e.church_id, e.department_id)
+                    AND g.account_id = %s AND g.role = %s
+              ))
+          )
+        ORDER BY e.event_date, e.title, d.name, d.id, e.id, a.duty, a.id
+        """,
+        (account_id, profile.church_id, profile.role, account_id, profile.department_id,
+         account_id, profile.role),
+    ).fetchall()
+    events = {}
+    for department_id, event_id, date, title, department, duty, first_name, last_name, own in rows:
+        event = events.setdefault((department_id, event_id), {
+            "date": date.isoformat(), "title": title, "department": department, "assignments": [],
+        })
+        if duty:
+            event["assignments"].append({
+                "duty": duty,
+                "name": " ".join(filter(None, (first_name, last_name))),
+                "own": own,
+            })
+    return {"church": profile.church_name, "department": profile.department_name,
+            "events": list(events.values())}
