@@ -8,6 +8,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 COPY app.js style.css index.html server.py notifications.py avatar_store.py cloud_store.py sample.json start.sh CHANGELOG.md scalify-icone-01.svg ./
 COPY onboarding_auth.py church_identity.py church_onboarding.py church_profiles.py ./
+COPY church-onboarding.html church-onboarding.js ./
 COPY manifest.webmanifest pwa.js sw.js scalify-192.png scalify-512.png ./
 COPY scalify-tokens.css ./
 COPY assets/ ./assets/
