@@ -24,7 +24,10 @@ import notifications
 ROOT = Path(__file__).resolve().parent
 COOKIE = 'vj_session'
 ROLES = ('Redação', 'Foto', 'Vídeo', 'Vídeo Reels', 'Vídeo TV', 'Designer', 'Supervisão')
-ASSETS = {'/scalify-icone-01.svg': ('scalify-icone-01.svg', 'image/svg+xml'),
+ASSETS = {'/previa-perfis': ('previa-perfis.html', 'text/html'),
+          '/previa-perfis.css': ('previa-perfis.css', 'text/css'),
+          '/previa-perfis.js': ('previa-perfis.js', 'text/javascript'),
+          '/scalify-icone-01.svg': ('scalify-icone-01.svg', 'image/svg+xml'),
           '/scalify-tokens.css': ('scalify-tokens.css', 'text/css'),
           '/scalify-logo-01.svg': ('assets/scalify-logo-01.svg', 'image/svg+xml'),
           '/scalify-logo-dark.svg': ('assets/scalify-logo-dark.svg', 'image/svg+xml'),
