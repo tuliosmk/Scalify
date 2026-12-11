@@ -546,6 +546,24 @@ def sc005_active_profile(state, user, session):
     return saved if saved in profiles else (profiles[0] if len(profiles) == 1 else None)
 
 
+def sc005_visible_ids(state, profile):
+    scope = state['sc005_scope']
+    if not profile or profile['church_id'] != scope['church']['id']:
+        return set(), set()
+    department = profile['department_id']
+    church_admin = profile['role'] == 'admin' and department is None
+    row_ids = {
+        row_id for row_id, row_department in scope['assignments'].items()
+        if church_admin or (department is not None and department == row_department)
+    }
+    account_ids = {
+        item['account_id'] for item in scope['memberships']
+        if item['active'] and item['church_id'] == profile['church_id']
+        and (church_admin or (department is not None and department == item['department_id']))
+    }
+    return row_ids, account_ids
+
+
 def sc005_can_edit_skills(state, profile, actor_id, target_id):
     if not profile or profile['role'] not in ('leader', 'supervisor'):
         return False
@@ -665,6 +683,19 @@ def action(path, data, state, token):
         and sum(u['role'] == 'admin' and u['active'] for u in users) == 1)
     people = import_people(state, rows) if admin or supervisor or leader else {}
     today = datetime.now(ZoneInfo('America/Sao_Paulo')).date().isoformat()
+    visible_row_ids, visible_account_ids = (
+        sc005_visible_ids(state, active_profile) if scoped else (None, None)
+    )
+
+    def visible_inbox():
+        items = notifications.inbox(state, user['id'])
+        if not scoped:
+            return items
+        visible_swap_ids = {request['id'] for request in requests
+                            if request['row']['id'] in visible_row_ids}
+        return [item for item in items if item.get('row') in visible_row_ids
+                and (not item.get('swap_request') or item['swap_request'] in visible_swap_ids)]
+
     if path == 'set_theme':
         theme = data.get('theme')
         if theme not in ('Pure', 'Forest', 'Lavender', 'Blossom', 'Midnight', 'Sage'):
@@ -677,8 +708,11 @@ def action(path, data, state, token):
         profiles = sc005_granted_profiles(state, user['id'])
         for profile in profiles:
             profile['department_name'] = department.get('name') if profile['department_id'] == department.get('id') else None
-        visible_requests = requests
+        visible_rows, visible_users, visible_requests = rows, users, requests
         if scoped:
+            visible_rows = [row for row in rows if row['id'] in visible_row_ids]
+            visible_users = [target for target in users if target['id'] in visible_account_ids]
+            people = import_people({}, visible_rows) if admin or supervisor or leader else {}
             visible_requests = [
                 dict(request, offers=[
                     dict(offer, can_approve=sc005_can_approve_swap(
@@ -686,23 +720,24 @@ def action(path, data, state, token):
                     ))
                     for offer in request.get('offers', [])
                 ])
-                for request in requests
+                for request in requests if request['row']['id'] in visible_row_ids
             ]
         return dict(user=public(user), profiles=profiles, active_profile=active_profile,
-                    profile_permissions={'import': can_import, 'confirm': can_confirm} if scoped else None, theme=user.get('theme'), notifications=notifications.inbox(state, user['id']), rows=rows, requests=visible_requests, today=today,
-                    avatars={u['id']: u['avatar'] for u in users if u['active'] and u.get('avatar')},
+                    profile_permissions={'import': can_import, 'confirm': can_confirm} if scoped else None, theme=user.get('theme'), notifications=visible_inbox(), rows=visible_rows, requests=visible_requests, today=today,
+                    avatars={u['id']: u['avatar'] for u in visible_users if u['active'] and u.get('avatar')},
                     avatars_enabled=bool(avatar_store.credentials()[1]), releases=release_notes(), seen_release=user.get('seen_release'),
-                    direct_reviews=visible_direct_reviews(state, user, admin, today),
-                    assignment_accounts=[{'id': u['id'], 'name': u['name'], 'skills': u.get('skills', [])} for u in users if u['active']]
+                    direct_reviews=[] if scoped else visible_direct_reviews(state, user, admin, today),
+                    assignment_accounts=[{'id': u['id'], 'name': u['name'], 'skills': u.get('skills', [])} for u in visible_users if u['active']]
                     if admin or supervisor else [],
-                    users=[public(u) | {'email': u.get('email', '')} for u in users if admin or (supervisor and (u['id'] == user['id'] or u['role'] == 'volunteer'))] if admin or supervisor else [],
+                    users=[public(u) | {'email': u.get('email', '')} for u in visible_users if admin or (supervisor and (u['id'] == user['id'] or u['role'] == 'volunteer'))] if admin or supervisor else [],
                     can_bootstrap_owner=can_bootstrap_owner,
                     pending_people=[person for person in people.values() if not person['account_id']],
                     linked_people=[person for person in people.values() if person['account_id']] if admin else [],
-                    skills=list(dict.fromkeys([*ROLES, *(r['role'] for r in rows), *(skill for u in users for skill in u.get('skills', []))]))), None
+                    skills=scope.get('skill_catalogues', {}).get(active_profile['department_id'], []) if active_profile else (
+                        [] if scoped else list(dict.fromkeys([*ROLES, *(r['role'] for r in rows), *(skill for u in users for skill in u.get('skills', []))])))), None
     if path == 'avatar':
         target = next((u for u in users if u['active'] and u['id'] == data.get('id')), None)
-        if not target or not target.get('avatar'):
+        if not target or not target.get('avatar') or (scoped and target['id'] not in visible_account_ids):
             raise Problem('Foto indisponível.', 404)
         return target['avatar'], None
     if path == 'set_avatar':
@@ -727,9 +762,9 @@ def action(path, data, state, token):
         user['seen_release'] = current
         return {}, None
     if path == 'notifications':
-        return {'items': notifications.inbox(state, user['id'])}, None
+        return {'items': visible_inbox()}, None
     if path == 'notification_read':
-        for item in notifications.inbox(state, user['id']):
+        for item in visible_inbox():
             if data.get('id') in (item['id'], 'all'):
                 item['read'] = True
         return {}, None
