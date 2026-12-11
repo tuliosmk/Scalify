@@ -42,6 +42,7 @@ def rehearse_profiles(state, leader_ids=(), base_skills=()):
         'department': {'id': DEPARTMENT_ID, 'church_id': CHURCH_ID, 'name': 'Mídia'},
         'owner_ids': [user['id'] for user in users if user['role'] == 'owner'],
         'memberships': memberships,
+        'pilot_account_ids': sorted(leaders),
         'skill_catalogues': {DEPARTMENT_ID: catalogue},
         'skills': [
             {'account_id': user['id'], 'department_id': DEPARTMENT_ID, 'skill': skill}
