@@ -383,8 +383,35 @@ async function refresh(message) {
   }
 }
 
+const activeProfileSelect = $('#active-profile');
+const activeProfileNames = {admin:'Admin', leader:'Líder', supervisor:'Supervisor', volunteer:'Voluntário'};
+const profileKey = ({church_id, department_id, role}) => JSON.stringify([church_id, department_id, role]);
+
+activeProfileSelect.onchange = event => run(event.currentTarget, async () => {
+  const profile = state.profiles.find(item => profileKey(item) === activeProfileSelect.value);
+  if (!profile) return;
+  const {church_id, department_id, role} = profile;
+  await api('select_profile', {church_id, department_id, role});
+  active = 'schedule';
+  peopleSelection = '';
+  await refresh();
+}, null).finally(renderProfileSelect);
+
+function renderProfileSelect() {
+  const profiles = state.profiles || [];
+  activeProfileSelect.hidden = !state.user || Boolean(state.user.must_change_password) || profiles.length < 2;
+  if (activeProfileSelect.hidden) return;
+  const placeholder = new Option('Selecione o perfil', '');
+  placeholder.disabled = true;
+  activeProfileSelect.replaceChildren(placeholder, ...profiles.map(profile =>
+    new Option([activeProfileNames[profile.role], profile.department_name].filter(Boolean).join(' · '), profileKey(profile))
+  ));
+  activeProfileSelect.value = state.active_profile ? profileKey(state.active_profile) : '';
+}
+
 function render() {
   const user = state.user;
+  renderProfileSelect();
   const needsPassword = Boolean(user?.must_change_password);
   $('#logout').hidden = !user || needsPassword;
   $('#notifications-bell').hidden = !user || needsPassword;
