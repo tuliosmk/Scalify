@@ -532,6 +532,83 @@ def release_notes():
             for entry in re.findall(r'^## (\d+\.\d+\.\d+)\s*\n(.*?)(?=^## |\Z)', markdown, re.M | re.S)]
 
 
+def sc005_granted_profiles(state, account_id):
+    return [
+        {key: item[key] for key in ('church_id', 'department_id', 'role')}
+        for item in state.get('sc005_scope', {}).get('memberships', [])
+        if item['account_id'] == account_id and item['active']
+    ]
+
+
+def sc005_active_profile(state, user, session):
+    profiles = sc005_granted_profiles(state, user['id'])
+    saved = session.get('sc005_profile')
+    return saved if saved in profiles else next((profile for profile in profiles if profile['role'] == 'admin'), profiles[0] if len(profiles) == 1 else None)
+
+
+def sc005_visible_ids(state, profile):
+    scope = state['sc005_scope']
+    if not profile or profile['church_id'] != scope['church']['id']:
+        return set(), set()
+    department = profile['department_id']
+    church_admin = profile['role'] == 'admin' and department is None
+    row_ids = {
+        row_id for row_id, row_department in scope['assignments'].items()
+        if church_admin or (department is not None and department == row_department)
+    }
+    account_ids = {
+        item['account_id'] for item in scope['memberships']
+        if item['active'] and item['church_id'] == profile['church_id']
+        and (church_admin or (department is not None and department == item['department_id']))
+    }
+    return row_ids, account_ids
+
+
+def sc005_department_skills(state, account_id, department_id):
+    return [
+        item['skill'] for item in state['sc005_scope']['skills']
+        if item['account_id'] == account_id and item['department_id'] == department_id
+    ]
+
+
+def sc005_can_edit_skills(state, profile, actor_id, target_id):
+    if not profile or profile['role'] not in ('leader', 'supervisor'):
+        return False
+    if not profile['department_id']:
+        return False
+    if profile['role'] == 'supervisor' and actor_id == target_id:
+        return True
+    return any(
+        member['church_id'] == profile['church_id']
+        and member['department_id'] == profile['department_id']
+        and (profile['role'] == 'leader' or member['role'] == 'volunteer')
+        for member in sc005_granted_profiles(state, target_id)
+    )
+
+
+def sc005_can_approve_swap(state, profile, actor_id, row_id, requester_id, offerer_id):
+    if not profile or profile['role'] not in ('leader', 'supervisor') or not profile['department_id']:
+        return False
+    scope = state['sc005_scope']
+    if (scope['church']['id'] != profile['church_id']
+            or scope['assignments'].get(row_id) != profile['department_id']):
+        return False
+    if not requester_id or not offerer_id or requester_id == offerer_id:
+        return False
+    if profile['role'] == 'supervisor' and actor_id in (requester_id, offerer_id):
+        return False
+    active_accounts = {user['id'] for user in state['users'] if user['active']}
+    return all(
+        member_id in active_accounts and any(
+            member['church_id'] == profile['church_id']
+            and member['department_id'] == profile['department_id']
+            and (profile['role'] == 'leader' or member['role'] == 'volunteer')
+            for member in sc005_granted_profiles(state, member_id)
+        )
+        for member_id in (requester_id, offerer_id)
+    )
+
+
 def action(path, data, state, token):
     users, rows, requests = (state[key] for key in ('users', 'rows', 'requests'))
     sessions = state['sessions']
@@ -578,14 +655,97 @@ def action(path, data, state, token):
             return {}, replacement_token
         if path != 'logout':
             raise Problem('Crie sua nova senha para continuar.', 403)
-    owner = user['role'] == 'owner'
-    admin = user['role'] in ADMIN_ROLES
-    supervisor = user['role'] == 'supervisor'
+    scope = state.get('sc005_scope', {})
+    scoped = bool(scope) and user['id'] in scope.get('pilot_account_ids', [])
+    if path in ('profile_options', 'select_profile'):
+        if not scoped:
+            if path == 'select_profile':
+                raise Problem('A seleção de perfil não está habilitada para esta conta.', 403)
+            return {'profiles': [], 'active': None}, None
+        profiles = {
+            (item['church_id'], item['department_id'], item['role']): item
+            for item in sc005_granted_profiles(state, user['id'])
+        }
+        if path == 'select_profile':
+            church_id = data.get('church_id')
+            department_id = data.get('department_id')
+            role = data.get('role')
+            if not isinstance(church_id, str) or not isinstance(role, str) or (
+                department_id is not None and not isinstance(department_id, str)
+            ):
+                raise Problem('Informe um perfil válido.')
+            selection = profiles.get((church_id, department_id, role))
+            if selection is None:
+                raise Problem('Este perfil não está disponível para sua conta.', 403)
+            if session.get('sc005_profile') != selection:
+                state['drafts'].pop(token, None)
+            session['sc005_profile'] = selection
+        active = sc005_active_profile(state, user, session)
+        return {'profiles': list(profiles.values()), 'active': active}, None
+    active_profile = sc005_active_profile(state, user, session) if scoped else None
+    profile_role = active_profile['role'] if active_profile else None
+    owner = user['role'] == 'owner' and (not scoped or profile_role == 'admin')
+    admin = profile_role == 'admin' if scoped else user['role'] in ADMIN_ROLES
+    supervisor = profile_role == 'supervisor' if scoped else user['role'] == 'supervisor'
+    leader = profile_role == 'leader'
+    can_import = leader if scoped else admin
+    can_confirm = profile_role in ('leader', 'supervisor', 'volunteer') if scoped else True
     can_bootstrap_owner = (user['role'] == 'admin'
         and not any(u['role'] == 'owner' for u in users)
         and sum(u['role'] == 'admin' and u['active'] for u in users) == 1)
-    people = import_people(state, rows) if admin or supervisor else {}
+    people = import_people(state, rows) if admin or supervisor or leader else {}
     today = datetime.now(ZoneInfo('America/Sao_Paulo')).date().isoformat()
+    visible_row_ids, visible_account_ids = (
+        sc005_visible_ids(state, active_profile) if scoped else (None, None)
+    )
+
+    def visible_inbox():
+        items = notifications.inbox(state, user['id'])
+        if not scoped:
+            return items
+        visible_swap_ids = {request['id'] for request in requests
+                            if request['row']['id'] in visible_row_ids}
+        return [item for item in items if item.get('row') in visible_row_ids
+                and (not item.get('swap_request') or item['swap_request'] in visible_swap_ids)]
+
+    if path == 'skill_catalogue':
+        if not scoped or not leader:
+            raise Problem('Apenas o Líder pode alterar o catálogo do departamento.', 403)
+        scope = state['sc005_scope']
+        department_id = active_profile['department_id']
+        if scope['church']['id'] != active_profile['church_id'] or department_id not in scope['skill_catalogues']:
+            raise Problem('O catálogo do departamento está indisponível.', 404)
+        catalogue = scope['skill_catalogues'][department_id]
+        operation = data.get('operation')
+        if operation not in ('create', 'rename', 'delete'):
+            raise Problem('Selecione uma ação válida para o catálogo.')
+        name = clean(data.get('name'))
+        previous = clean(data.get('previous'))
+        if operation != 'delete' and not 0 < len(name) <= 100:
+            raise Problem('Informe um nome de habilidade com até 100 caracteres.')
+        existing = next((skill for skill in catalogue if normalize(skill) == normalize(name)), None)
+        if operation == 'create':
+            if existing:
+                raise Problem('Já existe uma habilidade com este nome.', 409)
+            catalogue.append(name)
+        else:
+            current = next((skill for skill in catalogue if normalize(skill) == normalize(previous)), None)
+            if current is None:
+                raise Problem('A habilidade não está mais no catálogo.', 409)
+            if operation == 'rename' and existing and existing != current:
+                raise Problem('Já existe uma habilidade com este nome.', 409)
+            key = normalize(current)
+            used_by_people = any(item['department_id'] == department_id and normalize(item['skill']) == key
+                                 for item in scope['skills'])
+            used_in_assignments = any(row['id'] in visible_row_ids and normalize(row['role']) == key for row in rows)
+            if used_by_people or used_in_assignments:
+                raise Problem('Esta habilidade está vinculada a pessoas ou escalas.', 409)
+            if operation == 'delete':
+                catalogue.remove(current)
+            else:
+                catalogue[catalogue.index(current)] = name
+        return {'skills': catalogue}, None
+
     if path == 'set_theme':
         theme = data.get('theme')
         if theme not in ('Pure', 'Forest', 'Lavender', 'Blossom', 'Midnight', 'Sage'):
@@ -593,20 +753,50 @@ def action(path, data, state, token):
         user['theme'] = theme
         return {}, None
     if path == 'state':
-        return dict(user=public(user), theme=user.get('theme'), notifications=notifications.inbox(state, user['id']), rows=rows, requests=requests, today=today,
-                    avatars={u['id']: u['avatar'] for u in users if u['active'] and u.get('avatar')},
+        scope = state.get('sc005_scope', {})
+        department = scope.get('department', {})
+        profiles = sc005_granted_profiles(state, user['id']) if scoped else []
+        for profile in profiles:
+            profile['department_name'] = department.get('name') if profile['department_id'] == department.get('id') else None
+        visible_rows, visible_users, visible_requests = rows, users, requests
+        if scoped:
+            visible_rows = [row for row in rows if row['id'] in visible_row_ids]
+            visible_users = [target for target in users if target['id'] in visible_account_ids]
+            people = import_people({}, visible_rows) if admin or supervisor or leader else {}
+            visible_requests = [
+                dict(request, offers=[
+                    dict(offer, can_approve=sc005_can_approve_swap(
+                        state, active_profile, user['id'], request['row']['id'], request['owner'], offer['id']
+                    ))
+                    for offer in request.get('offers', [])
+                ])
+                for request in requests if request['row']['id'] in visible_row_ids
+            ]
+        def scoped_person(target):
+            result = public(target)
+            if scoped and active_profile and active_profile['department_id']:
+                result['skills'] = sc005_department_skills(state, target['id'], active_profile['department_id'])
+            if scoped:
+                result['can_edit_skills'] = target['active'] and sc005_can_edit_skills(
+                    state, active_profile, user['id'], target['id'])
+            return result
+
+        return dict(user=scoped_person(user), profiles=profiles, active_profile=active_profile,
+                    profile_permissions={'import': can_import, 'confirm': can_confirm} if scoped else None, theme=user.get('theme'), notifications=visible_inbox(), rows=visible_rows, requests=visible_requests, today=today,
+                    avatars={u['id']: u['avatar'] for u in visible_users if u['active'] and u.get('avatar')},
                     avatars_enabled=bool(avatar_store.credentials()[1]), releases=release_notes(), seen_release=user.get('seen_release'),
-                    direct_reviews=visible_direct_reviews(state, user, admin, today),
-                    assignment_accounts=[{'id': u['id'], 'name': u['name'], 'skills': u.get('skills', [])} for u in users if u['active']]
+                    direct_reviews=[] if scoped else visible_direct_reviews(state, user, admin, today),
+                    assignment_accounts=[{'id': u['id'], 'name': u['name'], 'skills': u.get('skills', [])} for u in visible_users if u['active']]
                     if admin or supervisor else [],
-                    users=[public(u) | {'email': u.get('email', '')} for u in users if admin or (supervisor and (u['id'] == user['id'] or u['role'] == 'volunteer'))] if admin or supervisor else [],
+                    users=[scoped_person(u) | {'email': u.get('email', '')} for u in visible_users if admin or leader or (supervisor and (u['id'] == user['id'] or (scoped and sc005_can_edit_skills(state, active_profile, user['id'], u['id'])) or (not scoped and u['role'] == 'volunteer')))] if admin or supervisor or leader else [],
                     can_bootstrap_owner=can_bootstrap_owner,
                     pending_people=[person for person in people.values() if not person['account_id']],
                     linked_people=[person for person in people.values() if person['account_id']] if admin else [],
-                    skills=list(dict.fromkeys([*ROLES, *(r['role'] for r in rows), *(skill for u in users for skill in u.get('skills', []))]))), None
+                    skills=scope.get('skill_catalogues', {}).get(active_profile['department_id'], []) if active_profile else (
+                        [] if scoped else list(dict.fromkeys([*ROLES, *(r['role'] for r in rows), *(skill for u in users for skill in u.get('skills', []))])))), None
     if path == 'avatar':
         target = next((u for u in users if u['active'] and u['id'] == data.get('id')), None)
-        if not target or not target.get('avatar'):
+        if not target or not target.get('avatar') or (scoped and target['id'] not in visible_account_ids):
             raise Problem('Foto indisponível.', 404)
         return target['avatar'], None
     if path == 'set_avatar':
@@ -631,9 +821,9 @@ def action(path, data, state, token):
         user['seen_release'] = current
         return {}, None
     if path == 'notifications':
-        return {'items': notifications.inbox(state, user['id'])}, None
+        return {'items': visible_inbox()}, None
     if path == 'notification_read':
-        for item in notifications.inbox(state, user['id']):
+        for item in visible_inbox():
             if data.get('id') in (item['id'], 'all'):
                 item['read'] = True
         return {}, None
@@ -654,9 +844,26 @@ def action(path, data, state, token):
         del sessions[token]
         state['drafts'].pop(token, None)
         return {}, ''
-    if path in ('account', 'toggle', 'preview', 'publish', 'approve', 'reject', 'reject_offer', 'associate_person', 'change_person_link') and not admin:
+    if scoped and path in ('preview', 'publish') and can_import:
+        scope = state['sc005_scope']
+        if (scope['church']['id'] != active_profile['church_id']
+                or scope['department']['id'] != active_profile['department_id']
+                or any(scope['assignments'].get(row['id']) != active_profile['department_id'] for row in rows)):
+            raise Problem('A importação deste perfil precisa de uma escala isolada por departamento.', 403)
+    if scoped and path in ('edit_assignment', 'cancel_event', 'cancel_assignment', 'restore_assignment',
+                           'review_direct_change', 'reject', 'reject_offer') and profile_role == 'admin':
+        raise Problem('O perfil Admin tem acesso de consulta às escalas e trocas.', 403)
+    if path in ('preview', 'publish') and not can_import:
+        raise Problem('Seu perfil ativo não pode importar ou publicar escalas.', 403)
+    if path == 'confirm_assignment' and not can_confirm:
+        raise Problem('Seu perfil ativo não pode confirmar atribuições.', 403)
+    if scoped and path in ('request', 'offer') and not can_confirm:
+        raise Problem('Seu perfil ativo não pode participar de trocas.', 403)
+    if path in ('account', 'toggle', 'reject', 'reject_offer', 'associate_person', 'change_person_link') and not admin:
         raise Problem('Esta ação é exclusiva de administradores.', 403)
-    if path in ('skills', 'person_details', 'pending_details', 'request_access') and not (admin or supervisor):
+    if path == 'approve' and not scoped and not admin:
+        raise Problem('Esta ação é exclusiva de administradores.', 403)
+    if (path in ('person_details', 'pending_details', 'request_access') or (path == 'skills' and not scoped)) and not (admin or supervisor):
         raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
     if path == 'edit_assignment':
         if not (admin or supervisor):
@@ -706,7 +913,7 @@ def action(path, data, state, token):
         change_activity_status(state, user, data, today, path == 'cancel_assignment')
     elif path == 'confirm_assignment':
         row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
-        if not row:
+        if not row or (scoped and row['id'] not in visible_row_ids):
             raise Problem('Você só pode confirmar suas próprias atribuições.', 403)
         if assignment_version(row) != data.get('version'):
             raise Problem('A atribuição mudou. Atualize a página e confira a escala.', 409)
@@ -833,6 +1040,8 @@ def action(path, data, state, token):
         can_edit = target and (owner or target['id'] == user['id']
             or (admin and target['role'] in TEAM_ROLES)
             or (supervisor and target['role'] == 'volunteer'))
+        if path == 'skills' and scoped:
+            can_edit = target and target['active'] and sc005_can_edit_skills(state, active_profile, user['id'], target['id'])
         if not can_edit:
             raise Problem('Você não pode editar esta conta.', 403)
         if path == 'person_details':
@@ -842,6 +1051,20 @@ def action(path, data, state, token):
             target['email'] = email
             return {}, None
         skills = data.get('skills')
+        if scoped:
+            scope = state['sc005_scope']
+            department = active_profile['department_id']
+            catalogue = scope.get('skill_catalogues', {}).get(department)
+            if catalogue is None:
+                raise Problem('O catálogo deste departamento ainda não está disponível.', 409)
+            available = {normalize(skill): skill for skill in catalogue}
+            if not isinstance(skills, list) or any(not isinstance(skill, str) or normalize(skill) not in available for skill in skills):
+                raise Problem('Selecione habilidades do catálogo deste departamento.')
+            chosen = list(dict.fromkeys(available[normalize(skill)] for skill in skills))
+            scope['skills'] = [item for item in scope['skills'] if not (
+                item['account_id'] == target['id'] and item['department_id'] == department
+            )] + [dict(account_id=target['id'], department_id=department, skill=skill) for skill in chosen]
+            return {}, None
         available = {normalize(role): role for role in (*ROLES, *(r['role'] for r in rows))}
         available.update({normalize(role): role for u in users for role in u.get('skills', [])})
         if not target or not isinstance(skills, list) or any(normalize(skill) not in available for skill in skills):
@@ -902,12 +1125,16 @@ def action(path, data, state, token):
         if isinstance(decisions, dict) and any(value != 'keep' for value in decisions.values()) and data.get('confirmed') is not True:
             raise Problem('Confirme as alterações antes de publicar.')
         result = apply_import(state, plan, decisions, user['id'])
+        if scoped:
+            assignments = state['sc005_scope']['assignments']
+            for row in state['rows']:
+                assignments.setdefault(row['id'], active_profile['department_id'])
         state['import_people'] = import_people({'import_people': people}, state['rows'])
         del state['drafts'][token]
         return result, None
     elif path == 'request':
         row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
-        if not row:
+        if not row or (scoped and row['id'] not in visible_row_ids):
             raise Problem('Selecione uma atribuição própria para pedir troca.', 403)
         if row.get('cancelled'):
             raise Problem('Esta atividade foi cancelada.', 409)
@@ -919,7 +1146,7 @@ def action(path, data, state, token):
                                 reason=clean(data.get('reason'))[:280], status='open', offers=[]))
     elif path in ('offer', 'approve', 'reject', 'reject_offer'):
         request = next((r for r in requests if r['id'] == data.get('id') and r['status'] == 'open'), None)
-        if not request:
+        if not request or (scoped and request['row']['id'] not in visible_row_ids):
             raise Problem('Este pedido não está mais aberto.', 409)
         if path in ('offer', 'approve') and request['row']['date'] < today:
             raise Problem('A data desta atribuição já passou.', 409)
@@ -933,11 +1160,24 @@ def action(path, data, state, token):
             raise Problem('Outro administrador precisa decidir sobre este pedido.', 403)
         if path == 'reject_offer' and not (other_admin or paired_admin):
             raise Problem('Outro administrador precisa decidir sobre esta oferta.', 403)
-        if path == 'approve' and not (owner or other_admin or paired_admin):
-            raise Problem('Outro administrador precisa aprovar esta troca.', 403)
+        if path == 'approve':
+            if scoped:
+                allowed = sc005_can_approve_swap(
+                    state, active_profile, user['id'], request['row']['id'],
+                    request['owner'], offer['id'] if offer else None,
+                )
+                if not allowed:
+                    raise Problem('Seu perfil ativo não pode aprovar esta troca.', 403)
+            elif not (owner or other_admin or paired_admin):
+                raise Problem('Outro administrador precisa aprovar esta troca.', 403)
         required_skill = normalize(request['row']['role'])
+
+        def qualified_for_offer(account):
+            skills = sc005_department_skills(state, account['id'], active_profile['department_id']) if scoped else account.get('skills', [])
+            return any(normalize(skill) == required_skill for skill in skills)
+
         if path == 'offer':
-            if required_skill not in {normalize(skill) for skill in user.get('skills', [])}:
+            if not qualified_for_offer(user):
                 raise Problem('Sua conta não tem a habilidade exigida para esta função.', 403)
             if request['offers']:
                 raise Problem('Este pedido já tem uma oferta aguardando aprovação.', 409)
@@ -955,7 +1195,7 @@ def action(path, data, state, token):
         else:
             row = next((r for r in rows if r['id'] == request['row']['id'] and r['owner'] == request['owner']), None)
             if not row or row.get('cancelled') or not offer or not any(u['id'] == offer['id'] and u['active'] and
-                    required_skill in {normalize(skill) for skill in u.get('skills', [])} for u in users):
+                    qualified_for_offer(u) for u in users):
                 raise Problem('A atribuição ou a oferta está indisponível.', 409)
             if any(not r.get('cancelled') and r['id'] != row['id'] and r['date'] == row['date'] and
                    normalize(r['event']) == normalize(row['event']) and
@@ -1021,7 +1261,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, body, mime)
         elif match := re.fullmatch(r'/api/avatar/([a-f0-9]+)', path):
             self.api('avatar', {'id': match[1]})
-        elif self.path in ('/api/state', '/api/notifications'):
+        elif self.path in ('/api/state', '/api/notifications', '/api/profile_options'):
             self.api(self.path[5:], {})
         else:
             self.reply(404, b'{}')
@@ -1045,7 +1285,7 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, path, data):
         cookie = SimpleCookie(self.headers.get('Cookie', ''))
         token = cookie[COOKIE].value if COOKIE in cookie else None
-        writable = path not in ('state', 'avatar', 'notifications')
+        writable = path not in ('state', 'avatar', 'notifications', 'profile_options')
         try:
             if self.server.cloud:
                 body, token = self.server.cloud.run(lambda state: notifications.after_action(path, data, state, token, action), writable)
@@ -1154,3 +1394,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
