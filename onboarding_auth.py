@@ -65,3 +65,37 @@ def verify_onboarding_login(authorization, project_ref, publishable_key):
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise OnboardingAuthError("Confirme seu e-mail para continuar.", 403) from error
     return VerifiedIdentity(issuer, subject, email, verified_at)
+
+
+def email_login(project_ref, publishable_key, email, token=None):
+    """Send or verify a sign-in code for an existing account."""
+    if not re.fullmatch(r"[a-z0-9]{20}", project_ref) or not publishable_key.startswith("sb_publishable_"):
+        raise OnboardingAuthError("Cadastro de igrejas indisponível.", 503)
+    if token is not None and not re.fullmatch(r"[0-9]{6}", token):
+        raise OnboardingAuthError("Código de acesso inválido ou expirado.", 401)
+    endpoint = "otp" if token is None else "verify"
+    data = ({"email": email, "create_user": False} if token is None
+            else {"email": email, "token": token, "type": "email"})
+    request = Request(
+        f"https://{project_ref}.supabase.co/auth/v1/{endpoint}",
+        data=json.dumps(data).encode(),
+        headers={"apikey": publishable_key, "Content-Type": "application/json"},
+    )
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=5) as response:
+            if token is None:
+                return None
+            payload = response.read(65_537)
+            if len(payload) > 65_536:
+                raise ValueError
+            session = json.loads(payload)
+            return session["access_token"]
+    except HTTPError as error:
+        if token is None:
+            if 400 <= error.code < 500:
+                return None
+        elif error.code in (400, 401, 403, 422):
+            raise OnboardingAuthError("Código de acesso inválido ou expirado.", 401) from error
+        raise OnboardingAuthError("Não foi possível acessar sua conta agora.", 503) from error
+    except (URLError, TimeoutError, ValueError, KeyError, TypeError) as error:
+        raise OnboardingAuthError("Não foi possível acessar sua conta agora.", 503) from error
