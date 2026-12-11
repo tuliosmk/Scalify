@@ -133,3 +133,23 @@ def revoke_volunteer_invite(db, account_id, church_id, invite_id):
         ).fetchone()
         if revoked is None:
             raise OnboardingError("Convite indisponível.")
+
+
+def create_department(db, account_id, church_id, name):
+    """Create a department in a church administered by the authenticated account."""
+    name = name.strip()
+    if not name:
+        raise OnboardingError("Informe o nome do departamento.")
+    with db.transaction():
+        row = db.execute(
+            """
+            INSERT INTO scalify_onboarding.departments (church_id, name)
+            SELECT church_id, %s FROM scalify_onboarding.church_admins
+            WHERE church_id = %s AND account_id = %s
+            RETURNING id
+            """,
+            (name, church_id, account_id),
+        ).fetchone()
+        if row is None:
+            raise OnboardingError("Departamento indisponível.")
+        return row[0]
