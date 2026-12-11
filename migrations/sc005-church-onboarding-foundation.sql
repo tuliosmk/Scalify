@@ -11,6 +11,14 @@ CREATE TABLE scalify_onboarding.accounts (
     UNIQUE (verified_email)
 );
 
+CREATE TABLE scalify_onboarding.account_profiles (
+    account_id uuid PRIMARY KEY REFERENCES scalify_onboarding.accounts (id),
+    first_name text NOT NULL CHECK (btrim(first_name) <> ''),
+    last_name text NOT NULL CHECK (btrim(last_name) <> ''),
+    whatsapp text NOT NULL UNIQUE CHECK (whatsapp ~ '^[+]55[1-9][0-9]9[0-9]{8}$'),
+    login_name text NOT NULL UNIQUE CHECK (login_name ~ '^[a-z][a-z0-9_.-]{2,31}$')
+);
+
 CREATE TABLE scalify_onboarding.account_identities (
     issuer text NOT NULL CHECK (btrim(issuer) <> ''),
     subject text NOT NULL CHECK (btrim(subject) <> ''),
