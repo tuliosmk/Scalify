@@ -646,16 +646,24 @@ def action(path, data, state, token):
             selection = profiles.get((church_id, department_id, role))
             if selection is None:
                 raise Problem('Este perfil não está disponível para sua conta.', 403)
+            if session.get('sc005_profile') != selection:
+                state['drafts'].pop(token, None)
             session['sc005_profile'] = selection
         active = sc005_active_profile(state, user, session)
         return {'profiles': list(profiles.values()), 'active': active}, None
-    owner = user['role'] == 'owner'
-    admin = user['role'] in ADMIN_ROLES
-    supervisor = user['role'] == 'supervisor'
+    scoped = 'sc005_scope' in state
+    active_profile = sc005_active_profile(state, user, session) if scoped else None
+    profile_role = active_profile['role'] if active_profile else None
+    owner = user['role'] == 'owner' and (not scoped or profile_role == 'admin')
+    admin = profile_role == 'admin' if scoped else user['role'] in ADMIN_ROLES
+    supervisor = profile_role == 'supervisor' if scoped else user['role'] == 'supervisor'
+    leader = profile_role == 'leader'
+    can_import = leader if scoped else admin
+    can_confirm = profile_role in ('leader', 'supervisor', 'volunteer') if scoped else True
     can_bootstrap_owner = (user['role'] == 'admin'
         and not any(u['role'] == 'owner' for u in users)
         and sum(u['role'] == 'admin' and u['active'] for u in users) == 1)
-    people = import_people(state, rows) if admin or supervisor else {}
+    people = import_people(state, rows) if admin or supervisor or leader else {}
     today = datetime.now(ZoneInfo('America/Sao_Paulo')).date().isoformat()
     if path == 'set_theme':
         theme = data.get('theme')
@@ -669,7 +677,19 @@ def action(path, data, state, token):
         profiles = sc005_granted_profiles(state, user['id'])
         for profile in profiles:
             profile['department_name'] = department.get('name') if profile['department_id'] == department.get('id') else None
-        return dict(user=public(user), profiles=profiles, active_profile=sc005_active_profile(state, user, session), theme=user.get('theme'), notifications=notifications.inbox(state, user['id']), rows=rows, requests=requests, today=today,
+        visible_requests = requests
+        if scoped:
+            visible_requests = [
+                dict(request, offers=[
+                    dict(offer, can_approve=sc005_can_approve_swap(
+                        state, active_profile, user['id'], request['row']['id'], request['owner'], offer['id']
+                    ))
+                    for offer in request.get('offers', [])
+                ])
+                for request in requests
+            ]
+        return dict(user=public(user), profiles=profiles, active_profile=active_profile,
+                    profile_permissions={'import': can_import, 'confirm': can_confirm} if scoped else None, theme=user.get('theme'), notifications=notifications.inbox(state, user['id']), rows=rows, requests=visible_requests, today=today,
                     avatars={u['id']: u['avatar'] for u in users if u['active'] and u.get('avatar')},
                     avatars_enabled=bool(avatar_store.credentials()[1]), releases=release_notes(), seen_release=user.get('seen_release'),
                     direct_reviews=visible_direct_reviews(state, user, admin, today),
@@ -730,9 +750,22 @@ def action(path, data, state, token):
         del sessions[token]
         state['drafts'].pop(token, None)
         return {}, ''
-    scoped = 'sc005_scope' in state
-    active_profile = sc005_active_profile(state, user, session) if scoped else None
-    if path in ('account', 'toggle', 'preview', 'publish', 'reject', 'reject_offer', 'associate_person', 'change_person_link') and not admin:
+    if scoped and path in ('preview', 'publish') and can_import:
+        scope = state['sc005_scope']
+        if (scope['church']['id'] != active_profile['church_id']
+                or scope['department']['id'] != active_profile['department_id']
+                or any(scope['assignments'].get(row['id']) != active_profile['department_id'] for row in rows)):
+            raise Problem('A importação deste perfil precisa de uma escala isolada por departamento.', 403)
+    if scoped and path in ('edit_assignment', 'cancel_event', 'cancel_assignment', 'restore_assignment',
+                           'review_direct_change', 'reject', 'reject_offer') and profile_role == 'admin':
+        raise Problem('O perfil Admin tem acesso de consulta às escalas e trocas.', 403)
+    if path in ('preview', 'publish') and not can_import:
+        raise Problem('Seu perfil ativo não pode importar ou publicar escalas.', 403)
+    if path == 'confirm_assignment' and not can_confirm:
+        raise Problem('Seu perfil ativo não pode confirmar atribuições.', 403)
+    if scoped and path in ('request', 'offer') and not can_confirm:
+        raise Problem('Seu perfil ativo não pode participar de trocas.', 403)
+    if path in ('account', 'toggle', 'reject', 'reject_offer', 'associate_person', 'change_person_link') and not admin:
         raise Problem('Esta ação é exclusiva de administradores.', 403)
     if path == 'approve' and not scoped and not admin:
         raise Problem('Esta ação é exclusiva de administradores.', 403)
@@ -998,6 +1031,10 @@ def action(path, data, state, token):
         if isinstance(decisions, dict) and any(value != 'keep' for value in decisions.values()) and data.get('confirmed') is not True:
             raise Problem('Confirme as alterações antes de publicar.')
         result = apply_import(state, plan, decisions, user['id'])
+        if scoped:
+            assignments = state['sc005_scope']['assignments']
+            for row in state['rows']:
+                assignments.setdefault(row['id'], active_profile['department_id'])
         state['import_people'] = import_people({'import_people': people}, state['rows'])
         del state['drafts'][token]
         return result, None
