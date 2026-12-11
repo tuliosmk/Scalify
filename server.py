@@ -1341,10 +1341,17 @@ class Handler(BaseHTTPRequestHandler):
                     if verifying:
                         raise OnboardingAuthError('Código de acesso inválido ou expirado.', 401)
                     return self.reply(200, b'{}')
-                access_token = email_login(
-                    project_ref, os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', ''),
-                    email, token if verifying else None,
-                )
+                try:
+                    access_token = email_login(
+                        project_ref, os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', ''),
+                        email, token if verifying else None,
+                    )
+                except OnboardingAuthError:
+                    if verifying:
+                        raise
+                    # Do not disclose whether the submitted alias exists, even if
+                    # the provider rejects a delivery or imposes a rate limit.
+                    return self.reply(200, b'{}')
                 body = {'access_token': access_token} if verifying else {}
                 return self.reply(200, json.dumps(body).encode())
             identity = verify_onboarding_login(
