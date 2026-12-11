@@ -53,6 +53,23 @@
         <label>Código do convite <input name="code" maxlength="43" autocomplete="off" required></label>
         <button class="primary" type="submit">Aceitar convite</button>
       </form>
+      <section id="church-access" hidden aria-labelledby="church-access-title">
+        <h2 id="church-access-title">Minhas igrejas</h2>
+        <ul id="church-profiles"></ul>
+        <form id="setup-department" hidden>
+          <h3>Criar departamento</h3>
+          <label>Igreja <select id="setup-church" name="church_id" required></select></label>
+          <label>Nome do departamento <input name="name" maxlength="160" required></label>
+          <button class="primary" type="submit">Criar departamento</button>
+        </form>
+        <form id="send-invite" hidden>
+          <h3>Gerar convite de voluntário</h3>
+          <label>Departamento <select id="invite-department" name="department_id" required></select></label>
+          <label>E-mail do convidado <input name="recipient_email" type="email" maxlength="160" required></label>
+          <button class="primary" type="submit">Gerar convite</button>
+          <p id="invite-result" role="status" hidden></p>
+        </form>
+      </section>
       <button id="restart" type="button" hidden>Voltar ao início</button>
       <p id="onboarding-status" class="status" role="status" aria-live="polite"></p>
     </section>
