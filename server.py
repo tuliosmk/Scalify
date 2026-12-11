@@ -703,6 +703,44 @@ def action(path, data, state, token):
         return [item for item in items if item.get('row') in visible_row_ids
                 and (not item.get('swap_request') or item['swap_request'] in visible_swap_ids)]
 
+    if path == 'skill_catalogue':
+        if not scoped or not leader:
+            raise Problem('Apenas o Líder pode alterar o catálogo do departamento.', 403)
+        scope = state['sc005_scope']
+        department_id = active_profile['department_id']
+        if scope['church']['id'] != active_profile['church_id'] or department_id not in scope['skill_catalogues']:
+            raise Problem('O catálogo do departamento está indisponível.', 404)
+        catalogue = scope['skill_catalogues'][department_id]
+        operation = data.get('operation')
+        if operation not in ('create', 'rename', 'delete'):
+            raise Problem('Selecione uma ação válida para o catálogo.')
+        name = clean(data.get('name'))
+        previous = clean(data.get('previous'))
+        if operation != 'delete' and not 0 < len(name) <= 100:
+            raise Problem('Informe um nome de habilidade com até 100 caracteres.')
+        existing = next((skill for skill in catalogue if normalize(skill) == normalize(name)), None)
+        if operation == 'create':
+            if existing:
+                raise Problem('Já existe uma habilidade com este nome.', 409)
+            catalogue.append(name)
+        else:
+            current = next((skill for skill in catalogue if normalize(skill) == normalize(previous)), None)
+            if current is None:
+                raise Problem('A habilidade não está mais no catálogo.', 409)
+            if operation == 'rename' and existing and existing != current:
+                raise Problem('Já existe uma habilidade com este nome.', 409)
+            key = normalize(current)
+            used_by_people = any(item['department_id'] == department_id and normalize(item['skill']) == key
+                                 for item in scope['skills'])
+            used_in_assignments = any(row['id'] in visible_row_ids and normalize(row['role']) == key for row in rows)
+            if used_by_people or used_in_assignments:
+                raise Problem('Esta habilidade está vinculada a pessoas ou escalas.', 409)
+            if operation == 'delete':
+                catalogue.remove(current)
+            else:
+                catalogue[catalogue.index(current)] = name
+        return {'skills': catalogue}, None
+
     if path == 'set_theme':
         theme = data.get('theme')
         if theme not in ('Pure', 'Forest', 'Lavender', 'Blossom', 'Midnight', 'Sage'):
