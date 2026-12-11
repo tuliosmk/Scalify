@@ -511,7 +511,7 @@ function render() {
   const scoped = Boolean(state.profile_permissions);
   const role = scoped ? state.active_profile?.role : user.role;
   const admin = administrators.has(role);
-  const canManage = admin || role === 'supervisor';
+  const canManage = admin || role === 'supervisor' || role === 'leader';
   if (!canManage && active === 'settings') active = 'schedule';
   nav.innerHTML = Object.entries(tabs).filter(([key]) => canManage || key !== 'settings')
     .map(([key,label]) => `<button data-tab="${key}" ${active===key?'aria-current="page"':''}>${label}</button>`).join('');
@@ -1094,7 +1094,7 @@ function wall(admin) {
       const other = open && request.owner!==state.user.id && !offered;
       const qualified = qualifiedFor(row.role);
       const waiting = open && request.offers.length > 0;
-      const canOffer = other && qualified && !waiting;
+      const canOffer = other && qualified && !waiting && (state.profile_permissions?.confirm ?? true);
       const canModerate = admin && request.owner !== state.user.id && !offered;
       const requester = state.users.find(account => account.id === request.owner && account.active);
       const canDecideOffer = offer => canModerate ||
@@ -1126,7 +1126,7 @@ function wall(admin) {
 }
 
 function settings(admin) {
-  const owner = state.user.role === 'owner';
+  const owner = admin && state.user.role === 'owner';
   const eligible = state.users.filter(u => u.id !== state.user.id && u.active);
   const roleOptions = (roles, selected) => roles.map(role =>
     `<option value="${role}" ${role===selected?'selected':''}>${roleNames[role]}</option>`).join('');
@@ -1247,11 +1247,12 @@ function settings(admin) {
         showToast('Dados salvos', person.name);
       });
     } else if (tab === 'Habilidades') {
+      const canEditSkills = state.profile_permissions ? Boolean(person.can_edit_skills) : editable;
       section.innerHTML = `<form id="person-edit"><div class="stack">${state.skills.map(skill =>
         `<label class="check"><input name="skills" type="checkbox" value="${escape(skill)}"
-         ${(person.skills || []).includes(skill)?'checked':''} ${editable?'':'disabled'}> ${escape(skill)}</label>`).join('')}</div>
+         ${(person.skills || []).includes(skill)?'checked':''} ${canEditSkills?'':'disabled'}> ${escape(skill)}</label>`).join('')}</div>
         ${editable ? '<div><button class="primary">Salvar habilidades</button></div>' : ''}</form>`;
-      if (editable) bind('person-edit', async () => {
+      if (canEditSkills) bind('person-edit', async () => {
         const skills = new FormData($('#person-edit')).getAll('skills');
         await api(pending ? 'pending_details' : 'skills',
           {id,person_id:id,skills});
@@ -1665,3 +1666,4 @@ async function start() {
 }
 
 start();
+
