@@ -162,15 +162,19 @@ function showChurchAccess(session, message = "") {
 }
 
 function updateDepartments() {
-  departmentSelect.replaceChildren(...departments.filter(d => d.church_id === churchSelect.value).map(d =>
-    new Option(d.name, d.id)
-  ));
+  const fixedDepartment = departments.length === 1 && churchSelect.options.length === 0;
+  const options = departments.map(d => new Option(d.church_name + " · " + d.name, d.id));
+  departmentSelect.replaceChildren(...(fixedDepartment ? options : [new Option("Selecione o departamento", ""), ...options]));
+  departmentSelect.disabled = fixedDepartment;
   invite.hidden = departmentSelect.options.length === 0;
   inviteResult.textContent = "";
   inviteResult.hidden = true;
 }
 
-churchSelect.addEventListener("change", updateDepartments);
+departmentSelect.addEventListener("change", () => {
+  inviteResult.textContent = "";
+  inviteResult.hidden = true;
+});
 
 onSubmit("setup-department", async fields => {
   await onboarding("create-department", fields);
@@ -179,7 +183,13 @@ onSubmit("setup-department", async fields => {
 });
 
 onSubmit("send-invite", async fields => {
-  const result = await onboarding("issue-invite", {...fields, church_id: churchSelect.value});
+  const department = departments.find(item => item.id === departmentSelect.value);
+  if (!department) throw new Error("Selecione o departamento do convite.");
+  const result = await onboarding("issue-invite", {
+    recipient_email: fields.recipient_email,
+    church_id: department.church_id,
+    department_id: department.id,
+  });
   inviteResult.textContent = "Código do convite: " + result.code;
   inviteResult.hidden = false;
 });
