@@ -1388,16 +1388,25 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     departments = db.execute(
                         """
-                        SELECT d.church_id, d.id, d.name
+                        SELECT d.church_id, d.id, d.name, c.name
                         FROM scalify_onboarding.departments d
-                        JOIN scalify_onboarding.church_admins a USING (church_id)
-                        WHERE a.account_id = %s ORDER BY d.name, d.id
+                        JOIN scalify_onboarding.churches c ON c.id = d.church_id
+                        WHERE EXISTS (
+                            SELECT 1 FROM scalify_onboarding.church_admins a
+                            WHERE a.church_id = d.church_id AND a.account_id = %s
+                        ) OR EXISTS (
+                            SELECT 1 FROM scalify_onboarding.department_roles r
+                            WHERE r.church_id = d.church_id AND r.department_id = d.id
+                              AND r.account_id = %s AND r.role = 'leader'
+                        )
+                        ORDER BY c.name, d.name, d.id
                         """,
-                        (account_id,),
+                        (account_id, account_id),
                     ).fetchall()
                     body = {'departments': [
-                        {'church_id': str(church), 'id': str(department), 'name': name}
-                        for church, department, name in departments
+                        {'church_id': str(church), 'id': str(department), 'name': name,
+                         'church_name': church_name}
+                        for church, department, name, church_name in departments
                     ], 'profiles': [
                         {'church_id': str(profile.church_id), 'church_name': profile.church_name,
                          'department_id': str(profile.department_id) if profile.department_id else None,
