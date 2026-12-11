@@ -541,8 +541,9 @@ def sc005_granted_profiles(state, account_id):
 
 
 def sc005_active_profile(state, user, session):
+    profiles = sc005_granted_profiles(state, user['id'])
     saved = session.get('sc005_profile')
-    return saved if saved in sc005_granted_profiles(state, user['id']) else None
+    return saved if saved in profiles else (profiles[0] if len(profiles) == 1 else None)
 
 
 def sc005_can_edit_skills(state, profile, actor_id, target_id):
@@ -663,7 +664,12 @@ def action(path, data, state, token):
         user['theme'] = theme
         return {}, None
     if path == 'state':
-        return dict(user=public(user), theme=user.get('theme'), notifications=notifications.inbox(state, user['id']), rows=rows, requests=requests, today=today,
+        scope = state.get('sc005_scope', {})
+        department = scope.get('department', {})
+        profiles = sc005_granted_profiles(state, user['id'])
+        for profile in profiles:
+            profile['department_name'] = department.get('name') if profile['department_id'] == department.get('id') else None
+        return dict(user=public(user), profiles=profiles, active_profile=sc005_active_profile(state, user, session), theme=user.get('theme'), notifications=notifications.inbox(state, user['id']), rows=rows, requests=requests, today=today,
                     avatars={u['id']: u['avatar'] for u in users if u['active'] and u.get('avatar')},
                     avatars_enabled=bool(avatar_store.credentials()[1]), releases=release_notes(), seen_release=user.get('seen_release'),
                     direct_reviews=visible_direct_reviews(state, user, admin, today),
