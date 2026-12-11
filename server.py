@@ -22,7 +22,7 @@ from uuid import UUID
 import avatar_store
 from church_identity import bind_verified_identity, login_email, register_account_profile
 from church_onboarding import OnboardingError, accept_volunteer_invite, create_church, create_department, issue_volunteer_invite
-from church_profiles import church_profiles
+from church_profiles import church_profiles, published_schedule
 from onboarding_auth import OnboardingAuthError, email_login, verify_onboarding_login
 import notifications
 
@@ -1379,6 +1379,10 @@ class Handler(BaseHTTPRequestHandler):
                 elif path == 'onboarding/create-church':
                     church_id = create_church(db, account_id, *(data[field] for field in fields))
                     body = {'church_id': str(church_id)}
+                elif path == 'onboarding/schedule':
+                    body = published_schedule(
+                        db, account_id, data.get('church_id'), data.get('department_id'), data.get('role'),
+                    )
                 elif path == 'onboarding/create-department':
                     church_id = UUID(data['church_id'])
                     department_id = create_department(db, account_id, church_id, data['name'])
@@ -1430,7 +1434,7 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, path, data):
         if path in ('onboarding/session', 'onboarding/create-church', 'onboarding/accept-invite',
                     'onboarding/register-profile', 'onboarding/request-login', 'onboarding/verify-login',
-                    'onboarding/create-department', 'onboarding/issue-invite'):
+                    'onboarding/create-department', 'onboarding/issue-invite', 'onboarding/schedule'):
             return self.onboarding_api(path, data)
         cookie = SimpleCookie(self.headers.get('Cookie', ''))
         token = cookie[COOKIE].value if COOKIE in cookie else None
