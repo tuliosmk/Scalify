@@ -587,6 +587,8 @@ function eligibleSwapRows() {
 }
 
 function schedule(admin, canManage) {
+  const pendingSwapRows = new Map(state.requests.filter(request => request.status === 'open' &&
+    request.owner === state.user.id && request.row.date >= state.today).map(request => [request.row.id, request.id]));
   const canImport = state.profile_permissions?.import ?? admin;
   const canConfirm = state.profile_permissions?.confirm ?? true;
   const swapRows = new Set(eligibleSwapRows().map(row => row.id));
@@ -697,6 +699,8 @@ function schedule(admin, canManage) {
                 ${row.cancelled ? 'Cancelada' : row.confirmation ? 'Confirmado' : 'Pendente'}</span>
               <span class="assignment-actions">
                 ${canConfirm && mine && row.date >= state.today && !row.cancelled && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
+                ${pendingSwapRows.has(row.id) ? `<span class="pill pill--open">Pedido de troca pendente</span>
+                  ${canConfirm ? cancelSwapButton(pendingSwapRows.get(row.id)) : ''}` : ''}
                 ${swapRows.has(row.id) ? `<button type="button" data-request-swap="${escape(row.id)}">Solicitar troca</button>` : ''}
               </span>
             </span></li>`;
@@ -1062,6 +1066,10 @@ function importView() {
   });
 }
 
+function cancelSwapButton(id) {
+  return `<button type="button" data-action="cancel_swap_request" data-id="${escape(id)}">Cancelar pedido</button>`;
+}
+
 function wall(admin) {
   const own = eligibleSwapRows();
   const skills = new Set((state.user.skills || []).map(normalize));
@@ -1099,7 +1107,7 @@ function wall(admin) {
       const requester = state.users.find(account => account.id === request.owner && account.active);
       const canDecideOffer = offer => canModerate ||
         (admin && administrators.has(requester?.role) && offer.id === state.user.id);
-      return `<article class="card panel stack swap-card" data-notification-swap="${escape(request.id)}"><span class="pill pill--${escape(request.status)}">${expired ? 'Encerrado por data' : waiting ? 'Aguardando aprovação' : status[request.status]}</span>
+      return `<article class="card panel stack swap-card" data-notification-swap="${escape(request.id)}"><span class="pill pill--${escape(request.status)}">${expired ? 'Encerrado por data' : waiting ? 'Aguardando aprovação' : request.cancelled_by_requester ? 'Cancelado pelo solicitante' : status[request.status]}</span>
         <h2>${day(row.date)} · ${escape(row.event)}</h2>
         <div class="person-with-avatar line">${avatar(request.owner,row.name)} ${icons[row.role]||''} ${escape(row.role)} · ${escape(row.name)}</div>
         ${request.reason?`<div class="meta line">${escape(request.reason)}</div>`:''}
@@ -1110,6 +1118,7 @@ function wall(admin) {
         <div class="actions">${canOffer?`<button class="primary" data-action="offer" data-id="${request.id}">Oferecer-me</button>`:''}
         ${offered && open ? '<span class="own">Oferta enviada · aguardando aprovação</span>' : ''}
         ${other&&!qualified&&!waiting?`<span class="meta">Para assumir, você precisa da habilidade ${escape(row.role)}.</span>`:''}
+        ${open && request.owner === state.user.id && (state.profile_permissions?.confirm ?? true) ? cancelSwapButton(request.id) : ''}
         ${open&&canModerate?`<button data-action="reject" data-id="${request.id}">Recusar pedido</button>`:''}</div></article>`;
     }).join('');
     $('#swap-requests').innerHTML = cards ? `<div class="grid">${cards}</div>` : `<p class="card panel meta">${filtered
@@ -1464,7 +1473,8 @@ screen.onclick = event => {
   const button = event.target.closest('[data-action]');
   if (!button) return;
   const {action,id,offer} = button.dataset;
-  const messages = {offer:'Oferta enviada para aprovação.',approve:'Troca aprovada e escala atualizada.',
+  if (action === 'cancel_swap_request' && !window.confirm('Cancelar este pedido de troca? Sua atribuição será mantida.')) return;
+  const messages = {cancel_swap_request:'Pedido de troca cancelado.',offer:'Oferta enviada para aprovação.',approve:'Troca aprovada e escala atualizada.',
     reject:'Pedido recusado.',reject_offer:'Oferta recusada. O pedido pode receber outra oferta.',toggle:'Acesso atualizado.',bootstrap_owner:'Owner inicializado.'};
   run(button, async () => { await api(action,{id,offer}); await refresh(messages[action]); });
 };
