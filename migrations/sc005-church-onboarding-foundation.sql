@@ -123,4 +123,16 @@ CREATE TABLE scalify_onboarding.schedule_assignments (
         REFERENCES scalify_onboarding.memberships (church_id, account_id)
 );
 
+ALTER TABLE scalify_onboarding.accounts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scalify_onboarding.account_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scalify_onboarding.account_identities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scalify_onboarding.churches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scalify_onboarding.departments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scalify_onboarding.memberships ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scalify_onboarding.church_admins ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scalify_onboarding.department_roles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scalify_onboarding.volunteer_invites ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scalify_onboarding.schedule_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scalify_onboarding.schedule_assignments ENABLE ROW LEVEL SECURITY;
+
 COMMIT;
