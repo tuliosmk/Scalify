@@ -17,10 +17,11 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from uuid import UUID
 
 import avatar_store
 from church_identity import bind_verified_identity, login_email, register_account_profile
-from church_onboarding import OnboardingError, accept_volunteer_invite, create_church
+from church_onboarding import OnboardingError, accept_volunteer_invite, create_church, create_department, issue_volunteer_invite
 from church_profiles import church_profiles
 from onboarding_auth import OnboardingAuthError, email_login, verify_onboarding_login
 import notifications
@@ -1348,6 +1349,8 @@ class Handler(BaseHTTPRequestHandler):
             fields = {
                 'onboarding/create-church': ('name', 'city', 'state_code'),
                 'onboarding/accept-invite': ('code',),
+                'onboarding/create-department': ('church_id', 'name'),
+                'onboarding/issue-invite': ('church_id', 'department_id', 'recipient_email'),
                 'onboarding/register-profile': ('first_name', 'last_name', 'whatsapp', 'login_name'),
             }.get(path, ())
             if any(not isinstance(data.get(field), str) or len(data[field]) > 160
@@ -1371,11 +1374,31 @@ class Handler(BaseHTTPRequestHandler):
                 elif path == 'onboarding/create-church':
                     church_id = create_church(db, account_id, *(data[field] for field in fields))
                     body = {'church_id': str(church_id)}
+                elif path == 'onboarding/create-department':
+                    church_id = UUID(data['church_id'])
+                    department_id = create_department(db, account_id, church_id, data['name'])
+                    body = {'department_id': str(department_id)}
+                elif path == 'onboarding/issue-invite':
+                    church_id, department_id = UUID(data['church_id']), UUID(data['department_id'])
+                    _, code = issue_volunteer_invite(db, account_id, church_id, department_id, data['recipient_email'])
+                    body = {'code': code}
                 elif path == 'onboarding/accept-invite':
                     church_id, department_id = accept_volunteer_invite(db, account_id, data['code'])
                     body = {'church_id': str(church_id), 'department_id': str(department_id)}
                 else:
-                    body = {'profiles': [
+                    departments = db.execute(
+                        """
+                        SELECT d.church_id, d.id, d.name
+                        FROM scalify_onboarding.departments d
+                        JOIN scalify_onboarding.church_admins a USING (church_id)
+                        WHERE a.account_id = %s ORDER BY d.name, d.id
+                        """,
+                        (account_id,),
+                    ).fetchall()
+                    body = {'departments': [
+                        {'church_id': str(church), 'id': str(department), 'name': name}
+                        for church, department, name in departments
+                    ], 'profiles': [
                         {'church_id': str(profile.church_id), 'church_name': profile.church_name,
                          'department_id': str(profile.department_id) if profile.department_id else None,
                          'department_name': profile.department_name, 'role': profile.role}
@@ -1384,14 +1407,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps(body).encode())
         except OnboardingAuthError as error:
             return self.reply(error.status, json.dumps({'error': str(error)}).encode())
-        except OnboardingError as error:
-            return self.reply(400, json.dumps({'error': str(error)}).encode())
+        except ValueError as error:
+            return self.reply(400, json.dumps({'error': str(error) if isinstance(error, OnboardingError)
+                                                else 'Confira os campos enviados.'}).encode())
         except self.server.cloud_errors:
             return self.reply(503, '{"error":"Cadastro temporariamente indisponível."}'.encode())
 
     def api(self, path, data):
         if path in ('onboarding/session', 'onboarding/create-church', 'onboarding/accept-invite',
-                    'onboarding/register-profile', 'onboarding/request-login', 'onboarding/verify-login'):
+                    'onboarding/register-profile', 'onboarding/request-login', 'onboarding/verify-login',
+                    'onboarding/create-department', 'onboarding/issue-invite'):
             return self.onboarding_api(path, data)
         cookie = SimpleCookie(self.headers.get('Cookie', ''))
         token = cookie[COOKIE].value if COOKIE in cookie else None
