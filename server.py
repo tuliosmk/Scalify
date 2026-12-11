@@ -19,10 +19,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import avatar_store
-from church_identity import bind_verified_identity
+from church_identity import bind_verified_identity, login_email, register_account_profile
 from church_onboarding import OnboardingError, accept_volunteer_invite, create_church
 from church_profiles import church_profiles
-from onboarding_auth import OnboardingAuthError, verify_onboarding_login
+from onboarding_auth import OnboardingAuthError, email_login, verify_onboarding_login
 import notifications
 
 ROOT = Path(__file__).resolve().parent
@@ -1323,6 +1323,24 @@ class Handler(BaseHTTPRequestHandler):
         if not self.server.cloud or not project_ref:
             return self.reply(404, b'{}')
         try:
+            if path in ('onboarding/request-login', 'onboarding/verify-login'):
+                identifier, token = data.get('identifier'), data.get('token')
+                verifying = path == 'onboarding/verify-login'
+                if (not isinstance(identifier, str) or not identifier.strip() or len(identifier) > 254
+                        or (verifying and (not isinstance(token, str) or not re.fullmatch(r'[0-9]{6}', token)))):
+                    raise OnboardingError('Confira os campos enviados.')
+                with self.server.cloud.connect() as db:
+                    email = login_email(db, identifier)
+                if not email:
+                    if verifying:
+                        raise OnboardingAuthError('Código de acesso inválido ou expirado.', 401)
+                    return self.reply(200, b'{}')
+                access_token = email_login(
+                    project_ref, os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', ''),
+                    email, token if verifying else None,
+                )
+                body = {'access_token': access_token} if verifying else {}
+                return self.reply(200, json.dumps(body).encode())
             identity = verify_onboarding_login(
                 self.headers.get('Authorization'), project_ref,
                 os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', ''),
@@ -1330,6 +1348,7 @@ class Handler(BaseHTTPRequestHandler):
             fields = {
                 'onboarding/create-church': ('name', 'city', 'state_code'),
                 'onboarding/accept-invite': ('code',),
+                'onboarding/register-profile': ('first_name', 'last_name', 'whatsapp', 'login_name'),
             }.get(path, ())
             if any(not isinstance(data.get(field), str) or len(data[field]) > 160
                    for field in fields):
@@ -1339,7 +1358,17 @@ class Handler(BaseHTTPRequestHandler):
                     db, issuer=identity.issuer, subject=identity.subject,
                     email=identity.email, verified_at=identity.verified_at,
                 )
-                if path == 'onboarding/create-church':
+                if path in ('onboarding/create-church', 'onboarding/accept-invite'):
+                    profile = db.execute(
+                        'SELECT 1 FROM scalify_onboarding.account_profiles WHERE account_id = %s',
+                        (account_id,),
+                    ).fetchone()
+                    if profile is None:
+                        raise OnboardingError('Preencha seu cadastro para continuar.')
+                if path == 'onboarding/register-profile':
+                    register_account_profile(db, account_id, *(data[field] for field in fields))
+                    body = {}
+                elif path == 'onboarding/create-church':
                     church_id = create_church(db, account_id, *(data[field] for field in fields))
                     body = {'church_id': str(church_id)}
                 elif path == 'onboarding/accept-invite':
@@ -1361,7 +1390,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503, '{"error":"Cadastro temporariamente indisponível."}'.encode())
 
     def api(self, path, data):
-        if path in ('onboarding/session', 'onboarding/create-church', 'onboarding/accept-invite'):
+        if path in ('onboarding/session', 'onboarding/create-church', 'onboarding/accept-invite',
+                    'onboarding/register-profile', 'onboarding/request-login', 'onboarding/verify-login'):
             return self.onboarding_api(path, data)
         cookie = SimpleCookie(self.headers.get('Cookie', ''))
         token = cookie[COOKIE].value if COOKIE in cookie else None
