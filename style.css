@@ -381,3 +381,45 @@ main button, dialog button { border-radius: var(--radius-button); }
 @keyframes view-reveal { from { opacity: .55; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes drawer-reveal { from { transform: translateX(-100%); } to { transform: none; } }
 @keyframes sheet-reveal { from { transform: translateY(100%); } to { transform: none; } }
+
+
+/* O seletor de perfil usa a mesma largura do seletor de tema. */
+.brand { --header-select-width: 124px; }
+.brand :is(#theme, #active-profile) {
+  inline-size: var(--header-select-width);
+  min-inline-size: 0;
+}
+
+@media (max-width: 767px) {
+  .brand--authenticated:has(#active-profile:not([hidden])) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 6px;
+  }
+
+  .brand--authenticated:has(#active-profile:not([hidden])) .brand-actions {
+    display: contents;
+  }
+
+  .brand--authenticated:has(#active-profile:not([hidden])) .identity > div {
+    overflow-wrap: normal;
+  }
+
+  .brand--authenticated:has(#active-profile:not([hidden])) .identity small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .brand--authenticated:has(#active-profile:not([hidden])) .version-link {
+    white-space: nowrap;
+  }
+
+  #active-profile:not([hidden]) {
+    grid-row: 2;
+    grid-column: 2 / -1;
+    justify-self: start;
+    inline-size: 148px;
+    max-inline-size: 100%;
+  }
+}
