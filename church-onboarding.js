@@ -10,6 +10,10 @@ const departmentSelect = document.querySelector("#invite-department");
 const setup = document.querySelector("#setup-department");
 const invite = document.querySelector("#send-invite");
 const inviteResult = document.querySelector("#invite-result");
+const schedule = document.querySelector("#church-schedule");
+const scheduleTitle = document.querySelector("#church-schedule-title");
+const churchEvents = document.querySelector("#church-events");
+let scheduleRequest = 0;
 let departments = [];
 let config;
 let action;
@@ -21,6 +25,9 @@ let accessToken;
 function show(element, message = "") {
   for (const panel of [choice, ...forms]) panel.hidden = panel !== element;
   churchAccess.hidden = element !== churchAccess;
+  scheduleRequest++;
+  schedule.hidden = true;
+  churchEvents.replaceChildren();
   restart.hidden = element === choice;
   status.textContent = message;
   element?.querySelector("input, button:not([disabled])")?.focus();
@@ -136,9 +143,14 @@ for (const [id, success] of [
   ["accept-invite", "Convite aceito com sucesso."],
 ]) {
   onSubmit(id, async fields => {
-    await onboarding(id, Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, value.trim()])));
+    const result = await onboarding(id, Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, value.trim()])));
     document.getElementById(id).reset();
-    showChurchAccess(await onboarding("session", {}), success);
+    const session = await onboarding("session", {});
+    showChurchAccess(session, success);
+    const joined = id === "accept-invite" && session.profiles.find(p =>
+      p.church_id === result.church_id && p.department_id === result.department_id && p.role === "volunteer"
+    );
+    if (joined) await openSchedule(joined);
   });
 }
 
@@ -147,7 +159,15 @@ function showChurchAccess(session, message = "") {
   const list = document.querySelector("#church-profiles");
   list.replaceChildren(...session.profiles.map(profile => {
     const item = document.createElement("li");
-    item.textContent = [profile.church_name, profile.department_name, roles[profile.role]].filter(Boolean).join(" · ");
+    const label = [profile.church_name, profile.department_name, roles[profile.role]].filter(Boolean).join(" · ");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Ver escalas";
+    button.setAttribute("aria-label", "Ver escalas de " + label);
+    button.addEventListener("click", () => openSchedule(profile));
+    const context = document.createElement("span");
+    context.textContent = label;
+    item.append(context, button);
     return item;
   }));
   const selectedChurch = churchSelect.value;
@@ -161,6 +181,49 @@ function showChurchAccess(session, message = "") {
   show(churchAccess, message);
   setup.hidden = churchSelect.options.length === 0;
   updateDepartments();
+}
+
+async function openSchedule(profile) {
+  const request = ++scheduleRequest;
+  schedule.hidden = true;
+  churchEvents.replaceChildren();
+  status.textContent = "Carregando escalas…";
+  try {
+    const {church, department, events} = await onboarding("schedule", {
+      church_id: profile.church_id, department_id: profile.department_id, role: profile.role,
+    });
+    if (request !== scheduleRequest) return;
+    scheduleTitle.textContent = ["Escalas", church, department].filter(Boolean).join(" · ");
+    if (events.length === 0) {
+      const empty = document.createElement("p");
+      empty.textContent = "Nenhuma escala publicada neste contexto.";
+      churchEvents.append(empty);
+    }
+    for (const event of events) {
+      const card = document.createElement("article");
+      const title = document.createElement("h4");
+      title.textContent = event.title;
+      const details = document.createElement("p");
+      details.textContent = event.date.split("-").reverse().join("/") + " · " + event.department;
+      card.append(title, details);
+      if (event.assignments.length) {
+        const assignments = document.createElement("ul");
+        for (const assignment of event.assignments) {
+          const item = document.createElement("li");
+          item.textContent = [assignment.duty, assignment.name, assignment.own && "Sua atribuição"]
+            .filter(Boolean).join(" · ");
+          assignments.append(item);
+        }
+        card.append(assignments);
+      }
+      churchEvents.append(card);
+    }
+    schedule.hidden = false;
+    scheduleTitle.focus();
+    status.textContent = "";
+  } catch (error) {
+    if (request === scheduleRequest) status.textContent = error.message;
+  }
 }
 
 function updateDepartments() {
