@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scalify · Seletor de perfil</title>
+<link rel="stylesheet" href="/previa-perfis.css">
+</head>
+<body>
+<header><div class="shell"><div class="bar">
+  <div class="brand"><img src="/scalify-logo-01.svg" alt="Scalify"><span>Verbo da Vida Janga</span></div>
+  <div class="account"><label>Perfil ativo<select id="profile"><option value="admin">Admin</option><option value="leader">Líder · Mídia</option></select></label><span class="avatar" aria-label="Rafael Costa">RC</span></div>
+</div></div></header>
+<main class="shell">
+  <p class="muted">Prévia do SC-005 · Dados fictícios</p><div class="top"><div><h1>Escalas</h1><p class="muted" id="scope"></p></div><div class="actions" id="tools"></div></div>
+  <div class="controls" id="filters"></div>
+  <div class="grid" id="cards"></div>
+  <p id="status" role="status"></p>
+</main>
+<dialog id="details" aria-labelledby="dialog-title"><h2 id="dialog-title"></h2><p id="dialog-text"></p><form class="actions" method="dialog"><button>Fechar</button></form></dialog>
+<script src="/previa-perfis.js" defer></script>
+</body>
+</html>
