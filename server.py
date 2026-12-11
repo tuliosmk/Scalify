@@ -19,6 +19,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import avatar_store
+from church_identity import bind_verified_identity
+from church_onboarding import OnboardingError, accept_volunteer_invite, create_church
+from church_profiles import church_profiles
+from onboarding_auth import OnboardingAuthError, verify_onboarding_login
 import notifications
 
 ROOT = Path(__file__).resolve().parent
@@ -1303,7 +1307,51 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, '{"error":"Confira o tamanho e o formato dos dados."}'.encode())
         self.api(self.path[5:], data)
 
+    def onboarding_api(self, path, data):
+        project_ref = os.environ.get('SCALIFY_ONBOARDING_PROJECT_REF', '')
+        if not self.server.cloud or not project_ref:
+            return self.reply(404, b'{}')
+        try:
+            identity = verify_onboarding_login(
+                self.headers.get('Authorization'), project_ref,
+                os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', ''),
+            )
+            fields = {
+                'onboarding/create-church': ('name', 'city', 'state_code'),
+                'onboarding/accept-invite': ('code',),
+            }.get(path, ())
+            if any(not isinstance(data.get(field), str) or len(data[field]) > 160
+                   for field in fields):
+                raise OnboardingError('Confira os campos enviados.')
+            with self.server.cloud.connect() as db:
+                account_id = bind_verified_identity(
+                    db, issuer=identity.issuer, subject=identity.subject,
+                    email=identity.email, verified_at=identity.verified_at,
+                )
+                if path == 'onboarding/create-church':
+                    church_id = create_church(db, account_id, *(data[field] for field in fields))
+                    body = {'church_id': str(church_id)}
+                elif path == 'onboarding/accept-invite':
+                    church_id, department_id = accept_volunteer_invite(db, account_id, data['code'])
+                    body = {'church_id': str(church_id), 'department_id': str(department_id)}
+                else:
+                    body = {'profiles': [
+                        {'church_id': str(profile.church_id), 'church_name': profile.church_name,
+                         'department_id': str(profile.department_id) if profile.department_id else None,
+                         'department_name': profile.department_name, 'role': profile.role}
+                        for profile in church_profiles(db, account_id)
+                    ]}
+            return self.reply(200, json.dumps(body).encode())
+        except OnboardingAuthError as error:
+            return self.reply(error.status, json.dumps({'error': str(error)}).encode())
+        except OnboardingError as error:
+            return self.reply(400, json.dumps({'error': str(error)}).encode())
+        except self.server.cloud_errors:
+            return self.reply(503, '{"error":"Cadastro temporariamente indisponível."}'.encode())
+
     def api(self, path, data):
+        if path in ('onboarding/session', 'onboarding/create-church', 'onboarding/accept-invite'):
+            return self.onboarding_api(path, data)
         cookie = SimpleCookie(self.headers.get('Cookie', ''))
         token = cookie[COOKIE].value if COOKIE in cookie else None
         writable = path not in ('state', 'avatar', 'notifications', 'profile_options')
