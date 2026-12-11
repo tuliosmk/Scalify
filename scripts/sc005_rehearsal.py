@@ -102,12 +102,15 @@ def main():
     import sys
     from pathlib import Path
 
-    parser = argparse.ArgumentParser(description='Confere a migração SC-005 sem gravar dados.')
+    parser = argparse.ArgumentParser(description='Confere e, com --apply, ativa o escopo SC-005 no banco de staging.')
     parser.add_argument('--leader-login', required=True)
     sources = parser.add_mutually_exclusive_group(required=True)
     sources.add_argument('--snapshot', type=Path, help='Cópia JSON isolada do estado completo.')
     sources.add_argument('--staging', action='store_true', help='Leitura do Supabase Scalify-testes.')
+    parser.add_argument('--apply', action='store_true', help='Grava somente os vínculos no banco de staging.')
     args = parser.parse_args()
+    if args.apply and not args.staging:
+        parser.error('--apply exige --staging.')
 
     try:
         if args.snapshot:
@@ -116,6 +119,7 @@ def main():
         else:
             from psycopg import connect
             from psycopg.conninfo import conninfo_to_dict
+            from psycopg.types.json import Jsonb
 
             dsn = os.environ.get('VERBO_JANGA_DATABASE_URL')
             if not dsn:
@@ -126,12 +130,15 @@ def main():
                     and not target.get('user', '').endswith('.' + ref)):
                 raise ValueError('O destino precisa ser o projeto Scalify-testes.')
             with connect(dsn, sslmode='verify-full', connect_timeout=8) as connection:
-                connection.execute('set transaction isolation level repeatable read, read only')
+                if not args.apply:
+                    connection.execute('set transaction isolation level repeatable read, read only')
                 connection.execute("set local statement_timeout = '8s'")
-                record = connection.execute('select dados from verbo_janga.estado where id=1').fetchone()
+                statement = 'select dados from verbo_janga.estado where id=1'
+                record = connection.execute(statement + (' for update' if args.apply else '')).fetchone()
                 if record is None:
                     raise ValueError('O estado de staging não está inicializado.')
-                state = record[0]
+                baseline = record[0]
+                state = dict(baseline)
                 metadata = state.pop('assignment_metadata', {})
                 rows = connection.execute(
                     'select id, data::text, culto, funcao, voluntario, voluntario_id '
@@ -140,6 +147,24 @@ def main():
                 keys = ('id', 'date', 'event', 'role', 'name', 'owner')
                 state['rows'] = [dict(zip(keys, row), **metadata.get(row[0], {})) for row in rows]
                 summary = rehearse_for_login(state, args.leader_login)
+                if args.apply and 'sc005_scope' not in state:
+                    pilot = next(user for user in state['users']
+                                 if user['login'].casefold() == args.leader_login.strip().casefold())
+                    prepared, _ = rehearse_profiles(state, [pilot['id']])
+                    written = connection.execute(
+                        "update verbo_janga.estado set dados = jsonb_set(dados, '{sc005_scope}', %s) "
+                        "where id=1 and not dados ? 'sc005_scope' returning dados - 'sc005_scope'",
+                        (Jsonb(prepared['sc005_scope']),),
+                    ).fetchone()
+                    if written != (baseline,):
+                        raise ValueError('O estado legado divergiu durante a gravação.')
+                    relational = connection.execute(
+                        "select dados = (select dados from verbo_janga.estado where id=1) "
+                        "from scalify_rel.estado_recomposto where id=1"
+                    ).fetchone()
+                    if relational != (True,):
+                        raise ValueError('O espelho relacional não confirmou a migração.')
+                    summary['ativado'] = True
     except (OSError, KeyError, ValueError) as error:
         print(f'Ensaio interrompido ({type(error).__name__}). Confira a origem e o login do piloto.', file=sys.stderr)
         return 1
