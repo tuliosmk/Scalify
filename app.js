@@ -697,10 +697,10 @@ function schedule(admin, canManage) {
               ${mine ? '<span class="assignment-label">Sua atribuição</span>' : ''}
               <span class="pill ${row.cancelled ? 'pill--outdated' : row.confirmation ? 'pill--approved' : 'pill--open'}">
                 ${row.cancelled ? 'Cancelada' : row.confirmation ? 'Confirmado' : 'Pendente'}</span>
+              ${pendingSwapRows.has(row.id) ? '<span class="pill pill--open">Pedido de troca pendente</span>' : ''}
               <span class="assignment-actions">
                 ${canConfirm && mine && row.date >= state.today && !row.cancelled && !row.confirmation ? `<button class="primary" data-confirm-assignment="${escape(row.id)}">Confirmar Escala</button>` : ''}
-                ${pendingSwapRows.has(row.id) ? `<span class="pill pill--open">Pedido de troca pendente</span>
-                  ${canConfirm ? cancelSwapButton(pendingSwapRows.get(row.id)) : ''}` : ''}
+                ${canConfirm && pendingSwapRows.has(row.id) ? cancelSwapButton(pendingSwapRows.get(row.id)) : ''}
                 ${swapRows.has(row.id) ? `<button type="button" data-request-swap="${escape(row.id)}">Solicitar troca</button>` : ''}
               </span>
             </span></li>`;
