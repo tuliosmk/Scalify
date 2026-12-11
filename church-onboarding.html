@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Começar | Scalify</title>
+  <link rel="icon" href="/scalify-icone-01.svg">
+  <link rel="stylesheet" href="/scalify-tokens.css">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/church-onboarding.js" defer></script>
+</head>
+<body>
+  <header class="brand">
+    <a href="/" aria-label="Scalify"><img class="scalify-wordmark" src="/scalify-logo-01.svg" alt="Scalify"></a>
+    <a href="/">Já tenho acesso à minha igreja</a>
+  </header>
+  <main>
+    <section class="card panel" aria-labelledby="onboarding-title">
+      <h1 id="onboarding-title">Como você quer entrar no Scalify?</h1>
+      <div id="choose-action" class="actions" hidden>
+        <button type="button" data-action="create-church">Criar uma igreja</button>
+        <button type="button" data-action="accept-invite">Entrar com código</button>
+      </div>
+      <form id="request-code" hidden>
+        <h2 id="chosen-action"></h2>
+        <label>E-mail <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+        <button class="primary" type="submit">Enviar código por e-mail</button>
+      </form>
+      <form id="verify-code" hidden>
+        <h2>Confirme seu e-mail</h2>
+        <label>Código do e-mail <input name="token" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label>
+        <button class="primary" type="submit">Confirmar código</button>
+      </form>
+      <form id="create-church" hidden>
+        <h2>Criar uma igreja</h2>
+        <label>Nome da igreja <input name="name" maxlength="160" required></label>
+        <label>Cidade <input name="city" maxlength="160" required></label>
+        <label>UF <input name="state_code" pattern="[A-Za-z]{2}" maxlength="2" required></label>
+        <button class="primary" type="submit">Criar igreja</button>
+      </form>
+      <form id="accept-invite" hidden>
+        <h2>Entrar com código da igreja</h2>
+        <label>Código do convite <input name="code" maxlength="43" autocomplete="off" required></label>
+        <button class="primary" type="submit">Aceitar convite</button>
+      </form>
+      <button id="restart" type="button" hidden>Voltar ao início</button>
+      <p id="onboarding-status" class="status" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+</body>
+</html>
