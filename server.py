@@ -532,6 +532,57 @@ def release_notes():
             for entry in re.findall(r'^## (\d+\.\d+\.\d+)\s*\n(.*?)(?=^## |\Z)', markdown, re.M | re.S)]
 
 
+def sc005_granted_profiles(state, account_id):
+    return [
+        {key: item[key] for key in ('church_id', 'department_id', 'role')}
+        for item in state.get('sc005_scope', {}).get('memberships', [])
+        if item['account_id'] == account_id and item['active']
+    ]
+
+
+def sc005_active_profile(state, user, session):
+    saved = session.get('sc005_profile')
+    return saved if saved in sc005_granted_profiles(state, user['id']) else None
+
+
+def sc005_can_edit_skills(state, profile, actor_id, target_id):
+    if not profile or profile['role'] not in ('leader', 'supervisor'):
+        return False
+    if not profile['department_id']:
+        return False
+    if profile['role'] == 'supervisor' and actor_id == target_id:
+        return True
+    return any(
+        member['church_id'] == profile['church_id']
+        and member['department_id'] == profile['department_id']
+        and (profile['role'] == 'leader' or member['role'] == 'volunteer')
+        for member in sc005_granted_profiles(state, target_id)
+    )
+
+
+def sc005_can_approve_swap(state, profile, actor_id, row_id, requester_id, offerer_id):
+    if not profile or profile['role'] not in ('leader', 'supervisor') or not profile['department_id']:
+        return False
+    scope = state['sc005_scope']
+    if (scope['church']['id'] != profile['church_id']
+            or scope['assignments'].get(row_id) != profile['department_id']):
+        return False
+    if not requester_id or not offerer_id or requester_id == offerer_id:
+        return False
+    if profile['role'] == 'supervisor' and actor_id in (requester_id, offerer_id):
+        return False
+    active_accounts = {user['id'] for user in state['users'] if user['active']}
+    return all(
+        member_id in active_accounts and any(
+            member['church_id'] == profile['church_id']
+            and member['department_id'] == profile['department_id']
+            and (profile['role'] == 'leader' or member['role'] == 'volunteer')
+            for member in sc005_granted_profiles(state, member_id)
+        )
+        for member_id in (requester_id, offerer_id)
+    )
+
+
 def action(path, data, state, token):
     users, rows, requests = (state[key] for key in ('users', 'rows', 'requests'))
     sessions = state['sessions']
@@ -579,13 +630,9 @@ def action(path, data, state, token):
         if path != 'logout':
             raise Problem('Crie sua nova senha para continuar.', 403)
     if path in ('profile_options', 'select_profile'):
-        scope = state.get('sc005_scope', {})
         profiles = {
-            (item['church_id'], item['department_id'], item['role']): {
-                key: item[key] for key in ('church_id', 'department_id', 'role')
-            }
-            for item in scope.get('memberships', [])
-            if item['account_id'] == user['id'] and item['active']
+            (item['church_id'], item['department_id'], item['role']): item
+            for item in sc005_granted_profiles(state, user['id'])
         }
         if path == 'select_profile':
             church_id = data.get('church_id')
@@ -599,8 +646,7 @@ def action(path, data, state, token):
             if selection is None:
                 raise Problem('Este perfil não está disponível para sua conta.', 403)
             session['sc005_profile'] = selection
-        saved = session.get('sc005_profile')
-        active = saved if saved in profiles.values() else None
+        active = sc005_active_profile(state, user, session)
         return {'profiles': list(profiles.values()), 'active': active}, None
     owner = user['role'] == 'owner'
     admin = user['role'] in ADMIN_ROLES
@@ -678,9 +724,13 @@ def action(path, data, state, token):
         del sessions[token]
         state['drafts'].pop(token, None)
         return {}, ''
-    if path in ('account', 'toggle', 'preview', 'publish', 'approve', 'reject', 'reject_offer', 'associate_person', 'change_person_link') and not admin:
+    scoped = 'sc005_scope' in state
+    active_profile = sc005_active_profile(state, user, session) if scoped else None
+    if path in ('account', 'toggle', 'preview', 'publish', 'reject', 'reject_offer', 'associate_person', 'change_person_link') and not admin:
         raise Problem('Esta ação é exclusiva de administradores.', 403)
-    if path in ('skills', 'person_details', 'pending_details', 'request_access') and not (admin or supervisor):
+    if path == 'approve' and not scoped and not admin:
+        raise Problem('Esta ação é exclusiva de administradores.', 403)
+    if (path in ('person_details', 'pending_details', 'request_access') or (path == 'skills' and not scoped)) and not (admin or supervisor):
         raise Problem('Esta ação é exclusiva da administração e da supervisão.', 403)
     if path == 'edit_assignment':
         if not (admin or supervisor):
@@ -857,6 +907,8 @@ def action(path, data, state, token):
         can_edit = target and (owner or target['id'] == user['id']
             or (admin and target['role'] in TEAM_ROLES)
             or (supervisor and target['role'] == 'volunteer'))
+        if path == 'skills' and scoped:
+            can_edit = target and target['active'] and sc005_can_edit_skills(state, active_profile, user['id'], target['id'])
         if not can_edit:
             raise Problem('Você não pode editar esta conta.', 403)
         if path == 'person_details':
@@ -866,6 +918,20 @@ def action(path, data, state, token):
             target['email'] = email
             return {}, None
         skills = data.get('skills')
+        if scoped:
+            scope = state['sc005_scope']
+            department = active_profile['department_id']
+            catalogue = scope.get('skill_catalogues', {}).get(department)
+            if catalogue is None:
+                raise Problem('O catálogo deste departamento ainda não está disponível.', 409)
+            available = {normalize(skill): skill for skill in catalogue}
+            if not isinstance(skills, list) or any(not isinstance(skill, str) or normalize(skill) not in available for skill in skills):
+                raise Problem('Selecione habilidades do catálogo deste departamento.')
+            chosen = list(dict.fromkeys(available[normalize(skill)] for skill in skills))
+            scope['skills'] = [item for item in scope['skills'] if not (
+                item['account_id'] == target['id'] and item['department_id'] == department
+            )] + [dict(account_id=target['id'], department_id=department, skill=skill) for skill in chosen]
+            return {}, None
         available = {normalize(role): role for role in (*ROLES, *(r['role'] for r in rows))}
         available.update({normalize(role): role for u in users for role in u.get('skills', [])})
         if not target or not isinstance(skills, list) or any(normalize(skill) not in available for skill in skills):
@@ -957,8 +1023,16 @@ def action(path, data, state, token):
             raise Problem('Outro administrador precisa decidir sobre este pedido.', 403)
         if path == 'reject_offer' and not (other_admin or paired_admin):
             raise Problem('Outro administrador precisa decidir sobre esta oferta.', 403)
-        if path == 'approve' and not (owner or other_admin or paired_admin):
-            raise Problem('Outro administrador precisa aprovar esta troca.', 403)
+        if path == 'approve':
+            if scoped:
+                allowed = sc005_can_approve_swap(
+                    state, active_profile, user['id'], request['row']['id'],
+                    request['owner'], offer['id'] if offer else None,
+                )
+                if not allowed:
+                    raise Problem('Seu perfil ativo não pode aprovar esta troca.', 403)
+            elif not (owner or other_admin or paired_admin):
+                raise Problem('Outro administrador precisa aprovar esta troca.', 403)
         required_skill = normalize(request['row']['role'])
         if path == 'offer':
             if required_skill not in {normalize(skill) for skill in user.get('skills', [])}:
