@@ -98,6 +98,13 @@ class CloudStore:
             result = operation(state)
             if writable:
                 updated = state.pop('rows')
+                scope = state.get('sc005_scope', {})
+                if scope.get('pilot_account_ids'):
+                    assignment_scope = scope['assignments']
+                    existing_ids = {row['id'] for row in rows}
+                    for row in updated:
+                        if row['id'] not in existing_ids:
+                            assignment_scope.setdefault(row['id'], scope['department']['id'])
                 store_assignment_metadata(state, updated)
                 row_columns = [{key: row[key] for key in keys} for row in updated]
                 self.save_rows(db, row_columns, rows)
