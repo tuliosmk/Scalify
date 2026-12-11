@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parent
 COOKIE = 'vj_session'
 ROLES = ('Redação', 'Foto', 'Vídeo', 'Vídeo Reels', 'Vídeo TV', 'Designer', 'Supervisão')
 ASSETS = {'/comecar': ('church-onboarding.html', 'text/html'),
+          '/church-onboarding.css': ('church-onboarding.css', 'text/css'),
           '/church-onboarding.js': ('church-onboarding.js', 'text/javascript'),
           '/previa-perfis': ('previa-perfis.html', 'text/html'),
           '/previa-perfis.css': ('previa-perfis.css', 'text/css'),
@@ -1240,12 +1241,15 @@ def action(path, data, state, token):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def reply(self, status, body, mime='application/json', token=None):
+    def reply(self, status, body, mime='application/json', token=None, auth_project=None):
         self.send_response(status)
         self.send_header('Content-Type', mime + '; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'")
+        policy = "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'"
+        if auth_project and re.fullmatch(r'[a-z0-9]{20}', auth_project):
+            policy += f"; connect-src 'self' https://{auth_project}.supabase.co"
+        self.send_header('Content-Security-Policy', policy)
         if token is not None:
             secure = '; Secure' if self.server.secure_cookie else ''
             age = 43200 if token else 0
@@ -1295,7 +1299,8 @@ class Handler(BaseHTTPRequestHandler):
                     body = body.replace(b'src="app.js"', f'src="app.js?v={revision}"'.encode())
                     body = body.replace(b'href="style.css"', f'href="style.css?v={revision}"'.encode())
                     body = body.replace(b'/scalify-icone-01.svg"', f'/scalify-icone-01.svg?v={revision}"'.encode())
-            self.reply(200, body, mime)
+            auth_project = os.environ.get('SCALIFY_ONBOARDING_PROJECT_REF') if path == '/comecar' else None
+            self.reply(200, body, mime, auth_project=auth_project)
         elif match := re.fullmatch(r'/api/avatar/([a-f0-9]+)', path):
             self.api('avatar', {'id': match[1]})
         elif self.path in ('/api/state', '/api/notifications', '/api/profile_options'):
