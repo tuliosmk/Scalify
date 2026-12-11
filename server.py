@@ -564,6 +564,13 @@ def sc005_visible_ids(state, profile):
     return row_ids, account_ids
 
 
+def sc005_department_skills(state, account_id, department_id):
+    return [
+        item['skill'] for item in state['sc005_scope']['skills']
+        if item['account_id'] == account_id and item['department_id'] == department_id
+    ]
+
+
 def sc005_can_edit_skills(state, profile, actor_id, target_id):
     if not profile or profile['role'] not in ('leader', 'supervisor'):
         return False
@@ -722,14 +729,23 @@ def action(path, data, state, token):
                 ])
                 for request in requests if request['row']['id'] in visible_row_ids
             ]
-        return dict(user=public(user), profiles=profiles, active_profile=active_profile,
+        def scoped_person(target):
+            result = public(target)
+            if scoped and active_profile and active_profile['department_id']:
+                result['skills'] = sc005_department_skills(state, target['id'], active_profile['department_id'])
+            if scoped:
+                result['can_edit_skills'] = target['active'] and sc005_can_edit_skills(
+                    state, active_profile, user['id'], target['id'])
+            return result
+
+        return dict(user=scoped_person(user), profiles=profiles, active_profile=active_profile,
                     profile_permissions={'import': can_import, 'confirm': can_confirm} if scoped else None, theme=user.get('theme'), notifications=visible_inbox(), rows=visible_rows, requests=visible_requests, today=today,
                     avatars={u['id']: u['avatar'] for u in visible_users if u['active'] and u.get('avatar')},
                     avatars_enabled=bool(avatar_store.credentials()[1]), releases=release_notes(), seen_release=user.get('seen_release'),
                     direct_reviews=[] if scoped else visible_direct_reviews(state, user, admin, today),
                     assignment_accounts=[{'id': u['id'], 'name': u['name'], 'skills': u.get('skills', [])} for u in visible_users if u['active']]
                     if admin or supervisor else [],
-                    users=[public(u) | {'email': u.get('email', '')} for u in visible_users if admin or (supervisor and (u['id'] == user['id'] or u['role'] == 'volunteer'))] if admin or supervisor else [],
+                    users=[scoped_person(u) | {'email': u.get('email', '')} for u in visible_users if admin or leader or (supervisor and (u['id'] == user['id'] or (scoped and sc005_can_edit_skills(state, active_profile, user['id'], u['id'])) or (not scoped and u['role'] == 'volunteer')))] if admin or supervisor or leader else [],
                     can_bootstrap_owner=can_bootstrap_owner,
                     pending_people=[person for person in people.values() if not person['account_id']],
                     linked_people=[person for person in people.values() if person['account_id']] if admin else [],
@@ -854,7 +870,7 @@ def action(path, data, state, token):
         change_activity_status(state, user, data, today, path == 'cancel_assignment')
     elif path == 'confirm_assignment':
         row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
-        if not row:
+        if not row or (scoped and row['id'] not in visible_row_ids):
             raise Problem('Você só pode confirmar suas próprias atribuições.', 403)
         if assignment_version(row) != data.get('version'):
             raise Problem('A atribuição mudou. Atualize a página e confira a escala.', 409)
@@ -1075,7 +1091,7 @@ def action(path, data, state, token):
         return result, None
     elif path == 'request':
         row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
-        if not row:
+        if not row or (scoped and row['id'] not in visible_row_ids):
             raise Problem('Selecione uma atribuição própria para pedir troca.', 403)
         if row.get('cancelled'):
             raise Problem('Esta atividade foi cancelada.', 409)
@@ -1087,7 +1103,7 @@ def action(path, data, state, token):
                                 reason=clean(data.get('reason'))[:280], status='open', offers=[]))
     elif path in ('offer', 'approve', 'reject', 'reject_offer'):
         request = next((r for r in requests if r['id'] == data.get('id') and r['status'] == 'open'), None)
-        if not request:
+        if not request or (scoped and request['row']['id'] not in visible_row_ids):
             raise Problem('Este pedido não está mais aberto.', 409)
         if path in ('offer', 'approve') and request['row']['date'] < today:
             raise Problem('A data desta atribuição já passou.', 409)
@@ -1112,8 +1128,13 @@ def action(path, data, state, token):
             elif not (owner or other_admin or paired_admin):
                 raise Problem('Outro administrador precisa aprovar esta troca.', 403)
         required_skill = normalize(request['row']['role'])
+
+        def qualified_for_offer(account):
+            skills = sc005_department_skills(state, account['id'], active_profile['department_id']) if scoped else account.get('skills', [])
+            return any(normalize(skill) == required_skill for skill in skills)
+
         if path == 'offer':
-            if required_skill not in {normalize(skill) for skill in user.get('skills', [])}:
+            if not qualified_for_offer(user):
                 raise Problem('Sua conta não tem a habilidade exigida para esta função.', 403)
             if request['offers']:
                 raise Problem('Este pedido já tem uma oferta aguardando aprovação.', 409)
@@ -1131,7 +1152,7 @@ def action(path, data, state, token):
         else:
             row = next((r for r in rows if r['id'] == request['row']['id'] and r['owner'] == request['owner']), None)
             if not row or row.get('cancelled') or not offer or not any(u['id'] == offer['id'] and u['active'] and
-                    required_skill in {normalize(skill) for skill in u.get('skills', [])} for u in users):
+                    qualified_for_offer(u) for u in users):
                 raise Problem('A atribuição ou a oferta está indisponível.', 409)
             if any(not r.get('cancelled') and r['id'] != row['id'] and r['date'] == row['date'] and
                    normalize(r['event']) == normalize(row['event']) and
@@ -1330,3 +1351,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
