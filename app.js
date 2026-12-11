@@ -1146,7 +1146,19 @@ function settings(admin) {
   const allowEdit = person => isPending(person) || owner || person.id === state.user.id ||
     (admin ? teamRoles.has(person.role) : person.role === 'volunteer');
   const roleChoices = owner ? ['volunteer','supervisor','admin'] : ['volunteer','supervisor'];
-  screen.innerHTML = heading + `
+  const manageCatalogue = state.active_profile?.role === 'leader';
+  screen.innerHTML = heading + (manageCatalogue ? `<section class="card panel stack">
+    <h2>Catálogo de habilidades</h2>
+    <form id="skill-catalogue">
+      <label>Ação<select name="operation">
+        <option value="create">Criar</option><option value="rename">Renomear</option><option value="delete">Excluir</option>
+      </select></label>
+      <label>Habilidade atual<select name="previous"><option value="">Selecione</option>
+        ${state.skills.map(skill => `<option>${escape(skill)}</option>`).join('')}
+      </select></label>
+      <label>Nome<input name="name" maxlength="100"></label>
+      <div><button class="primary">Salvar</button></div><p class="form-error status error" role="alert"></p>
+    </form></section>` : '') + `
     <section class="card panel stack"><h2>Equipe</h2>
       <div class="tools">
         <label>Buscar pessoa<input type="search" id="person-search"></label>
@@ -1338,6 +1350,22 @@ function settings(admin) {
     await refresh('Titularidade transferida.');
   });
   if ($('#add-account')) $('#add-account').onclick = () => accountForm();
+  if (manageCatalogue) {
+    const form = $('#skill-catalogue');
+    const {operation, previous, name} = form.elements;
+    const updateCatalogueFields = () => {
+      previous.required = operation.value !== 'create';
+      previous.closest('label').hidden = !previous.required;
+      name.required = operation.value !== 'delete';
+      name.closest('label').hidden = !name.required;
+    };
+    operation.onchange = updateCatalogueFields;
+    updateCatalogueFields();
+    bind('skill-catalogue', async data => {
+      await api('skill_catalogue', data);
+      await refresh('Catálogo atualizado.');
+    });
+  }
   for (const field of ['person-search','person-status','person-skill']) $('#'+field).oninput = () => {
     peoplePage = 1;
     listPeople();
