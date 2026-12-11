@@ -69,3 +69,84 @@ def rehearse_profiles(state, leader_ids=(), base_skills=()):
         'trocas': len(state['requests']),
     }
     return result, summary
+
+
+def rehearse_for_login(state, leader_login, base_skills=()):
+    """Localiza uma conta administrativa ativa e retorna somente o relatório."""
+    matches = [
+        user for user in state['users']
+        if user['login'].casefold() == leader_login.strip().casefold()
+    ]
+    if len(matches) != 1 or not matches[0]['active'] or matches[0]['role'] not in ('owner', 'admin'):
+        raise ValueError('Informe uma conta administrativa ativa e única para o piloto.')
+    candidate = matches[0]
+    migrated, summary = rehearse_profiles(state, [candidate['id']], base_skills)
+    scope = migrated.pop('sc005_scope')
+    source_without_scope = {key: value for key, value in state.items() if key != 'sc005_scope'}
+    if migrated != source_without_scope or summary['atribuicoes_com_conta_desconhecida']:
+        raise ValueError('A reconciliação encontrou divergências no estado ou nos vínculos.')
+    return summary | {
+        'perfis_da_conta_piloto': [
+            membership['role'] for membership in scope['memberships']
+            if membership['account_id'] == candidate['id']
+        ],
+        'habilidades_no_catalogo': len(scope['skill_catalogues'][DEPARTMENT_ID]),
+        'estado_preservado': True,
+    }
+
+
+def main():
+    import argparse
+    import json
+    import os
+    import sys
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description='Confere a migração SC-005 sem gravar dados.')
+    parser.add_argument('--leader-login', required=True)
+    sources = parser.add_mutually_exclusive_group(required=True)
+    sources.add_argument('--snapshot', type=Path, help='Cópia JSON isolada do estado completo.')
+    sources.add_argument('--staging', action='store_true', help='Leitura do Supabase Scalify-testes.')
+    args = parser.parse_args()
+
+    try:
+        if args.snapshot:
+            with args.snapshot.open(encoding='utf-8') as source:
+                summary = rehearse_for_login(json.load(source), args.leader_login)
+        else:
+            from psycopg import connect
+            from psycopg.conninfo import conninfo_to_dict
+
+            dsn = os.environ.get('VERBO_JANGA_DATABASE_URL')
+            if not dsn:
+                raise ValueError('A conexão de staging precisa estar configurada no ambiente.')
+            target = conninfo_to_dict(dsn)
+            ref = 'xdikwkqufwbmpbqqtrms'
+            if (ref not in target.get('host', '').split('.')
+                    and not target.get('user', '').endswith('.' + ref)):
+                raise ValueError('O destino precisa ser o projeto Scalify-testes.')
+            with connect(dsn, sslmode='verify-full', connect_timeout=8) as connection:
+                connection.execute('set transaction isolation level repeatable read, read only')
+                connection.execute("set local statement_timeout = '8s'")
+                record = connection.execute('select dados from verbo_janga.estado where id=1').fetchone()
+                if record is None:
+                    raise ValueError('O estado de staging não está inicializado.')
+                state = record[0]
+                metadata = state.pop('assignment_metadata', {})
+                rows = connection.execute(
+                    'select id, data::text, culto, funcao, voluntario, voluntario_id '
+                    'from verbo_janga.escalas order by ordem, id'
+                ).fetchall()
+                keys = ('id', 'date', 'event', 'role', 'name', 'owner')
+                state['rows'] = [dict(zip(keys, row), **metadata.get(row[0], {})) for row in rows]
+                summary = rehearse_for_login(state, args.leader_login)
+    except (OSError, KeyError, ValueError) as error:
+        print(f'Ensaio interrompido ({type(error).__name__}). Confira a origem e o login do piloto.', file=sys.stderr)
+        return 1
+
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
