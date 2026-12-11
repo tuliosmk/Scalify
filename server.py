@@ -598,15 +598,26 @@ def sc005_can_approve_swap(state, profile, actor_id, row_id, requester_id, offer
     if profile['role'] == 'supervisor' and actor_id in (requester_id, offerer_id):
         return False
     active_accounts = {user['id'] for user in state['users'] if user['active']}
-    return all(
-        member_id in active_accounts and any(
-            member['church_id'] == profile['church_id']
-            and member['department_id'] == profile['department_id']
-            and (profile['role'] == 'leader' or member['role'] == 'volunteer')
-            for member in sc005_granted_profiles(state, member_id)
+
+    def eligible_participant(member_id):
+        if member_id not in active_accounts:
+            return False
+        memberships = [member for member in sc005_granted_profiles(state, member_id)
+                       if member['church_id'] == profile['church_id']]
+        if any(member['department_id'] == profile['department_id']
+               and (profile['role'] == 'leader' or member['role'] == 'volunteer')
+               for member in memberships):
+            return True
+        # As contas fora do piloto ainda enviam ofertas pelo fluxo legado.
+        return (
+            profile['role'] == 'leader' and member_id == offerer_id
+            and member_id not in scope.get('pilot_account_ids', [])
+            and profile['department_id'] == scope['department']['id']
+            and any(member['role'] == 'admin' and member['department_id'] is None for member in memberships)
+            and bool(sc005_department_skills(state, member_id, profile['department_id']))
         )
-        for member_id in (requester_id, offerer_id)
-    )
+
+    return eligible_participant(requester_id) and eligible_participant(offerer_id)
 
 
 def action(path, data, state, token):
