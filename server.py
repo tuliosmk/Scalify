@@ -28,7 +28,9 @@ import notifications
 ROOT = Path(__file__).resolve().parent
 COOKIE = 'vj_session'
 ROLES = ('Redação', 'Foto', 'Vídeo', 'Vídeo Reels', 'Vídeo TV', 'Designer', 'Supervisão')
-ASSETS = {'/previa-perfis': ('previa-perfis.html', 'text/html'),
+ASSETS = {'/comecar': ('church-onboarding.html', 'text/html'),
+          '/church-onboarding.js': ('church-onboarding.js', 'text/javascript'),
+          '/previa-perfis': ('previa-perfis.html', 'text/html'),
           '/previa-perfis.css': ('previa-perfis.css', 'text/css'),
           '/previa-perfis.js': ('previa-perfis.js', 'text/javascript'),
           '/scalify-icone-01.svg': ('scalify-icone-01.svg', 'image/svg+xml'),
@@ -1274,6 +1276,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ('/health/live', '/health/ready'):
             return self.health(check_database=self.path == '/health/ready')
         path = urlsplit(self.path).path
+        if path == '/api/onboarding/config':
+            project_ref = os.environ.get('SCALIFY_ONBOARDING_PROJECT_REF', '')
+            key = os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', '')
+            if not self.server.cloud or not re.fullmatch(r'[a-z0-9]{20}', project_ref) or not key.startswith('sb_publishable_'):
+                return self.reply(404, b'{}')
+            return self.reply(200, json.dumps({
+                'auth_url': f'https://{project_ref}.supabase.co/auth/v1',
+                'publishable_key': key,
+            }).encode())
         if path in ASSETS:
             filename, mime = ASSETS[path]
             body = (ROOT / filename).read_bytes()
