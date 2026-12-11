@@ -17,14 +17,22 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from uuid import UUID
 
 import avatar_store
+from church_identity import bind_verified_identity, login_email, register_account_profile
+from church_onboarding import OnboardingError, accept_volunteer_invite, create_church, create_department, issue_volunteer_invite
+from church_profiles import church_profiles, published_schedule
+from onboarding_auth import OnboardingAuthError, email_login, verify_onboarding_login
 import notifications
 
 ROOT = Path(__file__).resolve().parent
 COOKIE = 'vj_session'
 ROLES = ('Redação', 'Foto', 'Vídeo', 'Vídeo Reels', 'Vídeo TV', 'Designer', 'Supervisão')
-ASSETS = {'/previa-perfis': ('previa-perfis.html', 'text/html'),
+ASSETS = {'/comecar': ('church-onboarding.html', 'text/html'),
+          '/church-onboarding.css': ('church-onboarding.css', 'text/css'),
+          '/church-onboarding.js': ('church-onboarding.js', 'text/javascript'),
+          '/previa-perfis': ('previa-perfis.html', 'text/html'),
           '/previa-perfis.css': ('previa-perfis.css', 'text/css'),
           '/previa-perfis.js': ('previa-perfis.js', 'text/javascript'),
           '/scalify-icone-01.svg': ('scalify-icone-01.svg', 'image/svg+xml'),
@@ -1233,12 +1241,15 @@ def action(path, data, state, token):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def reply(self, status, body, mime='application/json', token=None):
+    def reply(self, status, body, mime='application/json', token=None, auth_project=None):
         self.send_response(status)
         self.send_header('Content-Type', mime + '; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'")
+        policy = "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'"
+        if auth_project and re.fullmatch(r'[a-z0-9]{20}', auth_project):
+            policy += f"; connect-src 'self' https://{auth_project}.supabase.co"
+        self.send_header('Content-Security-Policy', policy)
         if token is not None:
             secure = '; Secure' if self.server.secure_cookie else ''
             age = 43200 if token else 0
@@ -1270,6 +1281,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ('/health/live', '/health/ready'):
             return self.health(check_database=self.path == '/health/ready')
         path = urlsplit(self.path).path
+        if path == '/api/onboarding/config':
+            project_ref = os.environ.get('SCALIFY_ONBOARDING_PROJECT_REF', '')
+            key = os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', '')
+            if not self.server.cloud or not re.fullmatch(r'[a-z0-9]{20}', project_ref) or not key.startswith('sb_publishable_'):
+                return self.reply(404, b'{}')
+            return self.reply(200, json.dumps({
+                'auth_url': f'https://{project_ref}.supabase.co/auth/v1',
+                'publishable_key': key,
+            }).encode())
         if path in ASSETS:
             filename, mime = ASSETS[path]
             body = (ROOT / filename).read_bytes()
@@ -1279,7 +1299,8 @@ class Handler(BaseHTTPRequestHandler):
                     body = body.replace(b'src="app.js"', f'src="app.js?v={revision}"'.encode())
                     body = body.replace(b'href="style.css"', f'href="style.css?v={revision}"'.encode())
                     body = body.replace(b'/scalify-icone-01.svg"', f'/scalify-icone-01.svg?v={revision}"'.encode())
-            self.reply(200, body, mime)
+            auth_project = os.environ.get('SCALIFY_ONBOARDING_PROJECT_REF') if path == '/comecar' else None
+            self.reply(200, body, mime, auth_project=auth_project)
         elif match := re.fullmatch(r'/api/avatar/([a-f0-9]+)', path):
             self.api('avatar', {'id': match[1]})
         elif self.path in ('/api/state', '/api/notifications', '/api/profile_options'):
@@ -1303,7 +1324,118 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, '{"error":"Confira o tamanho e o formato dos dados."}'.encode())
         self.api(self.path[5:], data)
 
+    def onboarding_api(self, path, data):
+        project_ref = os.environ.get('SCALIFY_ONBOARDING_PROJECT_REF', '')
+        if not self.server.cloud or not project_ref:
+            return self.reply(404, b'{}')
+        try:
+            if path in ('onboarding/request-login', 'onboarding/verify-login'):
+                identifier, token = data.get('identifier'), data.get('token')
+                verifying = path == 'onboarding/verify-login'
+                if (not isinstance(identifier, str) or not identifier.strip() or len(identifier) > 254
+                        or (verifying and (not isinstance(token, str) or not re.fullmatch(r'[0-9]{6}', token)))):
+                    raise OnboardingError('Confira os campos enviados.')
+                with self.server.cloud.connect() as db:
+                    email = login_email(db, identifier)
+                if not email:
+                    if verifying:
+                        raise OnboardingAuthError('Código de acesso inválido ou expirado.', 401)
+                    return self.reply(200, b'{}')
+                access_token = email_login(
+                    project_ref, os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', ''),
+                    email, token if verifying else None,
+                )
+                body = {'access_token': access_token} if verifying else {}
+                return self.reply(200, json.dumps(body).encode())
+            identity = verify_onboarding_login(
+                self.headers.get('Authorization'), project_ref,
+                os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', ''),
+            )
+            fields = {
+                'onboarding/create-church': ('name', 'city', 'state_code'),
+                'onboarding/accept-invite': ('code',),
+                'onboarding/create-department': ('church_id', 'name'),
+                'onboarding/issue-invite': ('church_id', 'department_id', 'recipient_email'),
+                'onboarding/register-profile': ('first_name', 'last_name', 'whatsapp', 'login_name'),
+            }.get(path, ())
+            if any(not isinstance(data.get(field), str) or len(data[field]) > 160
+                   for field in fields):
+                raise OnboardingError('Confira os campos enviados.')
+            with self.server.cloud.connect() as db:
+                account_id = bind_verified_identity(
+                    db, issuer=identity.issuer, subject=identity.subject,
+                    email=identity.email, verified_at=identity.verified_at,
+                )
+                if path in ('onboarding/create-church', 'onboarding/accept-invite'):
+                    profile = db.execute(
+                        'SELECT 1 FROM scalify_onboarding.account_profiles WHERE account_id = %s',
+                        (account_id,),
+                    ).fetchone()
+                    if profile is None:
+                        raise OnboardingError('Preencha seu cadastro para continuar.')
+                if path == 'onboarding/register-profile':
+                    register_account_profile(db, account_id, *(data[field] for field in fields))
+                    body = {}
+                elif path == 'onboarding/create-church':
+                    church_id = create_church(db, account_id, *(data[field] for field in fields))
+                    body = {'church_id': str(church_id)}
+                elif path == 'onboarding/schedule':
+                    body = published_schedule(
+                        db, account_id, data.get('church_id'), data.get('department_id'), data.get('role'),
+                    )
+                elif path == 'onboarding/create-department':
+                    church_id = UUID(data['church_id'])
+                    department_id = create_department(db, account_id, church_id, data['name'])
+                    body = {'department_id': str(department_id)}
+                elif path == 'onboarding/issue-invite':
+                    church_id, department_id = UUID(data['church_id']), UUID(data['department_id'])
+                    _, code = issue_volunteer_invite(db, account_id, church_id, department_id, data['recipient_email'])
+                    body = {'code': code}
+                elif path == 'onboarding/accept-invite':
+                    church_id, department_id = accept_volunteer_invite(db, account_id, data['code'])
+                    body = {'church_id': str(church_id), 'department_id': str(department_id)}
+                else:
+                    departments = db.execute(
+                        """
+                        SELECT d.church_id, d.id, d.name, c.name
+                        FROM scalify_onboarding.departments d
+                        JOIN scalify_onboarding.churches c ON c.id = d.church_id
+                        WHERE EXISTS (
+                            SELECT 1 FROM scalify_onboarding.church_admins a
+                            WHERE a.church_id = d.church_id AND a.account_id = %s
+                        ) OR EXISTS (
+                            SELECT 1 FROM scalify_onboarding.department_roles r
+                            WHERE r.church_id = d.church_id AND r.department_id = d.id
+                              AND r.account_id = %s AND r.role = 'leader'
+                        )
+                        ORDER BY c.name, d.name, d.id
+                        """,
+                        (account_id, account_id),
+                    ).fetchall()
+                    body = {'departments': [
+                        {'church_id': str(church), 'id': str(department), 'name': name,
+                         'church_name': church_name}
+                        for church, department, name, church_name in departments
+                    ], 'profiles': [
+                        {'church_id': str(profile.church_id), 'church_name': profile.church_name,
+                         'department_id': str(profile.department_id) if profile.department_id else None,
+                         'department_name': profile.department_name, 'role': profile.role}
+                        for profile in church_profiles(db, account_id)
+                    ]}
+            return self.reply(200, json.dumps(body).encode())
+        except OnboardingAuthError as error:
+            return self.reply(error.status, json.dumps({'error': str(error)}).encode())
+        except ValueError as error:
+            return self.reply(400, json.dumps({'error': str(error) if isinstance(error, OnboardingError)
+                                                else 'Confira os campos enviados.'}).encode())
+        except self.server.cloud_errors:
+            return self.reply(503, '{"error":"Cadastro temporariamente indisponível."}'.encode())
+
     def api(self, path, data):
+        if path in ('onboarding/session', 'onboarding/create-church', 'onboarding/accept-invite',
+                    'onboarding/register-profile', 'onboarding/request-login', 'onboarding/verify-login',
+                    'onboarding/create-department', 'onboarding/issue-invite', 'onboarding/schedule'):
+            return self.onboarding_api(path, data)
         cookie = SimpleCookie(self.headers.get('Cookie', ''))
         token = cookie[COOKIE].value if COOKIE in cookie else None
         writable = path not in ('state', 'avatar', 'notifications', 'profile_options')
