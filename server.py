@@ -1143,6 +1143,16 @@ def action(path, data, state, token):
         state['import_people'] = import_people({'import_people': people}, state['rows'])
         del state['drafts'][token]
         return result, None
+    elif path == 'cancel_swap_request':
+        request = next((item for item in requests
+                        if item['id'] == data.get('id') and item['owner'] == user['id']), None)
+        if not request or (scoped and (not can_confirm or request['row']['id'] not in visible_row_ids)):
+            raise Problem('Você só pode cancelar seus próprios pedidos de troca.', 403)
+        if request['status'] == 'cancelled' and request.get('cancelled_by_requester'):
+            return {}, None
+        if request['status'] != 'open' or request['row']['date'] < today:
+            raise Problem('Este pedido de troca já foi encerrado.', 409)
+        request.update(status='cancelled', cancelled_by_requester=True, cancelled_at=now)
     elif path == 'request':
         row = next((r for r in rows if r['id'] == data.get('id') and r['owner'] == user['id']), None)
         if not row or (scoped and row['id'] not in visible_row_ids):
