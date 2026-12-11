@@ -49,3 +49,16 @@
 }
 @media (max-width: 639px) { .church-onboarding .form-grid { display: grid; gap: var(--card-gap); } }
 @media (prefers-reduced-motion: reduce) { .church-onboarding button { transition: none; } }
+
+.church-onboarding #church-profiles li {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: var(--row-gap);
+}
+.church-onboarding #church-schedule { margin-top: 24px; }
+.church-onboarding #church-events { display: grid; gap: var(--card-gap); margin-top: 12px; }
+.church-onboarding #church-events article {
+  border: 1px solid var(--border); border-radius: var(--radius-button); padding: var(--card-padding);
+  background: var(--surface-secondary);
+}
+.church-onboarding #church-events article :is(h4,p,ul) { margin: 0; }
+.church-onboarding #church-events article p { color: var(--text-muted); }
+.church-onboarding #church-events article li { display: block; }
