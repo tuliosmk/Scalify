@@ -7,27 +7,30 @@
   <link rel="icon" href="/scalify-icone-01.svg">
   <link rel="stylesheet" href="/scalify-tokens.css">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/church-onboarding.css">
   <script src="/church-onboarding.js" defer></script>
 </head>
-<body>
-  <header class="brand">
-    <a href="/" aria-label="Scalify"><img class="scalify-wordmark" src="/scalify-logo-01.svg" alt="Scalify"></a>
+<body class="church-onboarding">
+  <header class="onboarding-header">
+    <a href="/" aria-label="Scalify"><img class="onboarding-logo" width="1050" height="362" src="/scalify-logo-01.svg" alt="Scalify"></a>
     <a href="/">Já tenho acesso à minha igreja</a>
   </header>
-  <main>
-    <section class="card panel" aria-labelledby="onboarding-title">
+  <main class="onboarding-main">
+    <section class="onboarding-panel" aria-labelledby="onboarding-title">
       <h1 id="onboarding-title">Como você quer entrar no Scalify?</h1>
-      <div id="choose-action" class="actions" hidden>
-        <button type="button" data-action="create-church">Criar uma igreja</button>
-        <button type="button" data-action="accept-invite">Entrar com código</button>
-        <button type="button" data-action="login">Acessar minha conta</button>
+      <div id="choose-action" class="onboarding-choices" hidden>
+        <button type="button" data-action="create-church"><span>Criar uma igreja</span><small>Cadastre sua igreja e convide sua equipe.</small></button>
+        <button type="button" data-action="accept-invite"><span>Entrar com código</span><small>Use o convite que você recebeu.</small></button>
+        <button type="button" data-action="login"><span>Acessar minha conta</span><small>Entre com e-mail, WhatsApp ou usuário.</small></button>
       </div>
       <form id="request-code" hidden>
         <h2 id="chosen-action"></h2>
+        <div class="form-grid">
         <label>Nome <input name="first_name" autocomplete="given-name" maxlength="160" required></label>
         <label>Sobrenome <input name="last_name" autocomplete="family-name" maxlength="160" required></label>
         <label>WhatsApp com DDD <input name="whatsapp" type="tel" autocomplete="tel" maxlength="30" required></label>
         <label>Usuário de login <input name="login_name" autocomplete="username" pattern="[A-Za-z][A-Za-z0-9_.\-]{2,31}" minlength="3" maxlength="32" required></label>
+        </div>
         <label>E-mail <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
         <button class="primary" type="submit">Enviar código por e-mail</button>
       </form>
@@ -71,7 +74,7 @@
         </form>
       </section>
       <button id="restart" type="button" hidden>Voltar ao início</button>
-      <p id="onboarding-status" class="status" role="status" aria-live="polite"></p>
+      <p id="onboarding-status" class="status" role="status" aria-live="polite">Carregando opções de acesso…</p>
     </section>
   </main>
 </body>
