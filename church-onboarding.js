@@ -4,6 +4,13 @@ const forms = [...document.querySelectorAll("form")];
 const choice = document.querySelector("#choose-action");
 const restart = document.querySelector("#restart");
 const status = document.querySelector("#onboarding-status");
+const churchAccess = document.querySelector("#church-access");
+const churchSelect = document.querySelector("#setup-church");
+const departmentSelect = document.querySelector("#invite-department");
+const setup = document.querySelector("#setup-department");
+const invite = document.querySelector("#send-invite");
+const inviteResult = document.querySelector("#invite-result");
+let departments = [];
 let config;
 let action;
 let email;
@@ -13,6 +20,7 @@ let accessToken;
 
 function show(element, message = "") {
   for (const panel of [choice, ...forms]) panel.hidden = panel !== element;
+  churchAccess.hidden = element !== churchAccess;
   restart.hidden = element === choice;
   status.textContent = message;
   element?.querySelector("input, button")?.focus();
@@ -79,6 +87,8 @@ choice.addEventListener("click", event => {
 restart.addEventListener("click", () => {
   accessToken = email = action = registration = identifier = undefined;
   for (const form of forms) form.reset();
+  inviteResult.textContent = '';
+  inviteResult.hidden = true;
   show(choice);
 });
 
@@ -103,15 +113,20 @@ onSubmit("verify-code", async ({token}) => {
     : await auth("verify", {email, token, type: "email"});
   if (!session.access_token) throw new Error("Não foi possível confirmar a sessão.");
   accessToken = session.access_token;
+  let context;
   try {
-    await onboarding("session", {});
+    context = await onboarding("session", {});
     if (registration) await onboarding("register-profile", registration);
   } catch (error) {
     accessToken = undefined;
     show(document.querySelector(action === "login" ? "#request-login" : "#request-code"));
     throw error;
   }
-  show(action === "login" ? choice : document.getElementById(action));
+  if (action === "login") {
+    showChurchAccess(context);
+  } else {
+    show(document.getElementById(action));
+  }
 });
 
 for (const [id, success] of [
@@ -120,12 +135,54 @@ for (const [id, success] of [
 ]) {
   onSubmit(id, async fields => {
     await onboarding(id, Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, value.trim()])));
-    accessToken = email = action = registration = identifier = undefined;
-    for (const form of forms) form.reset();
-    show(null, success);
-    restart.focus();
+    document.getElementById(id).reset();
+    showChurchAccess(await onboarding("session", {}), success);
   });
 }
+
+function showChurchAccess(session, message = "") {
+  const roles = {admin: "Admin", leader: "Líder", supervisor: "Supervisor", volunteer: "Voluntário"};
+  const list = document.querySelector("#church-profiles");
+  list.replaceChildren(...session.profiles.map(profile => {
+    const item = document.createElement("li");
+    item.textContent = [profile.church_name, profile.department_name, roles[profile.role]].filter(Boolean).join(" · ");
+    return item;
+  }));
+  const selectedChurch = churchSelect.value;
+  churchSelect.replaceChildren(...session.profiles.filter(p => p.role === "admin").map(p =>
+    new Option(p.church_name, p.church_id)
+  ));
+  if ([...churchSelect.options].some(option => option.value === selectedChurch)) {
+    churchSelect.value = selectedChurch;
+  }
+  departments = session.departments;
+  show(churchAccess, message);
+  setup.hidden = churchSelect.options.length === 0;
+  updateDepartments();
+}
+
+function updateDepartments() {
+  departmentSelect.replaceChildren(...departments.filter(d => d.church_id === churchSelect.value).map(d =>
+    new Option(d.name, d.id)
+  ));
+  invite.hidden = departmentSelect.options.length === 0;
+  inviteResult.textContent = "";
+  inviteResult.hidden = true;
+}
+
+churchSelect.addEventListener("change", updateDepartments);
+
+onSubmit("setup-department", async fields => {
+  await onboarding("create-department", fields);
+  setup.elements.namedItem("name").value = "";
+  showChurchAccess(await onboarding("session", {}), "Departamento criado.");
+});
+
+onSubmit("send-invite", async fields => {
+  const result = await onboarding("issue-invite", {...fields, church_id: churchSelect.value});
+  inviteResult.textContent = "Código do convite: " + result.code;
+  inviteResult.hidden = false;
+});
 
 jsonRequest("/api/onboarding/config").then(data => {
   config = data;
