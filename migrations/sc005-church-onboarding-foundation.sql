@@ -11,6 +11,13 @@ CREATE TABLE scalify_onboarding.accounts (
     UNIQUE (verified_email)
 );
 
+CREATE TABLE scalify_onboarding.account_identities (
+    issuer text NOT NULL CHECK (btrim(issuer) <> ''),
+    subject text NOT NULL CHECK (btrim(subject) <> ''),
+    account_id uuid NOT NULL UNIQUE REFERENCES scalify_onboarding.accounts (id),
+    PRIMARY KEY (issuer, subject)
+);
+
 CREATE TABLE scalify_onboarding.churches (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     name text NOT NULL CHECK (btrim(name) <> ''),
