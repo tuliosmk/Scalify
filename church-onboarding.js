@@ -23,7 +23,7 @@ function show(element, message = "") {
   churchAccess.hidden = element !== churchAccess;
   restart.hidden = element === choice;
   status.textContent = message;
-  element?.querySelector("input, button")?.focus();
+  element?.querySelector("input, button:not([disabled])")?.focus();
 }
 
 async function jsonRequest(url, headers = {}, payload) {
@@ -56,12 +56,14 @@ function onSubmit(id, submit) {
     const button = form.querySelector("button");
     button.disabled = true;
     restart.disabled = true;
-    status.textContent = "";
+    form.setAttribute("aria-busy", "true");
+    status.textContent = "Aguarde…";
     try {
       await submit(Object.fromEntries(new FormData(form)));
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : "Não foi possível continuar.";
     } finally {
+      form.removeAttribute("aria-busy");
       button.disabled = false;
       restart.disabled = false;
     }
@@ -80,7 +82,7 @@ choice.addEventListener("click", event => {
     show(document.getElementById(action));
     return;
   }
-  document.querySelector("#chosen-action").textContent = button.textContent;
+  document.querySelector("#chosen-action").textContent = button.querySelector("span").textContent;
   show(document.querySelector("#request-code"));
 });
 
@@ -192,6 +194,7 @@ onSubmit("send-invite", async fields => {
   });
   inviteResult.textContent = "Código do convite: " + result.code;
   inviteResult.hidden = false;
+  status.textContent = "";
 });
 
 jsonRequest("/api/onboarding/config").then(data => {
