@@ -8,7 +8,7 @@ DEPARTMENT_ID = 'midia'
 ROLE_MAP = {'owner': 'admin', 'admin': 'admin', 'supervisor': 'supervisor', 'volunteer': 'volunteer'}
 
 
-def rehearse_profiles(state, leader_ids=()):
+def rehearse_profiles(state, leader_ids=(), base_skills=()):
     """Retorna uma cópia enriquecida e contagens, sem alterar a origem."""
     users = state['users']
     assignments = state['rows']
@@ -32,11 +32,17 @@ def rehearse_profiles(state, leader_ids=()):
         for user in users
         for role in ([ROLE_MAP[user['role']], 'leader'] if user['id'] in leaders else [ROLE_MAP[user['role']]])
     ]
+    catalogue = list(dict.fromkeys([
+        *base_skills,
+        *(row['role'] for row in assignments if row.get('role')),
+        *(skill for user in users for skill in user.get('skills', [])),
+    ]))
     scope = {
         'church': {'id': CHURCH_ID, 'name': 'Verbo da Vida Janga'},
         'department': {'id': DEPARTMENT_ID, 'church_id': CHURCH_ID, 'name': 'Mídia'},
         'owner_ids': [user['id'] for user in users if user['role'] == 'owner'],
         'memberships': memberships,
+        'skill_catalogues': {DEPARTMENT_ID: catalogue},
         'skills': [
             {'account_id': user['id'], 'department_id': DEPARTMENT_ID, 'skill': skill}
             for user in users
