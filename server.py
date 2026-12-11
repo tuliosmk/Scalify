@@ -578,6 +578,30 @@ def action(path, data, state, token):
             return {}, replacement_token
         if path != 'logout':
             raise Problem('Crie sua nova senha para continuar.', 403)
+    if path in ('profile_options', 'select_profile'):
+        scope = state.get('sc005_scope', {})
+        profiles = {
+            (item['church_id'], item['department_id'], item['role']): {
+                key: item[key] for key in ('church_id', 'department_id', 'role')
+            }
+            for item in scope.get('memberships', [])
+            if item['account_id'] == user['id'] and item['active']
+        }
+        if path == 'select_profile':
+            church_id = data.get('church_id')
+            department_id = data.get('department_id')
+            role = data.get('role')
+            if not isinstance(church_id, str) or not isinstance(role, str) or (
+                department_id is not None and not isinstance(department_id, str)
+            ):
+                raise Problem('Informe um perfil válido.')
+            selection = profiles.get((church_id, department_id, role))
+            if selection is None:
+                raise Problem('Este perfil não está disponível para sua conta.', 403)
+            session['sc005_profile'] = selection
+        saved = session.get('sc005_profile')
+        active = saved if saved in profiles.values() else None
+        return {'profiles': list(profiles.values()), 'active': active}, None
     owner = user['role'] == 'owner'
     admin = user['role'] in ADMIN_ROLES
     supervisor = user['role'] == 'supervisor'
@@ -1021,7 +1045,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, body, mime)
         elif match := re.fullmatch(r'/api/avatar/([a-f0-9]+)', path):
             self.api('avatar', {'id': match[1]})
-        elif self.path in ('/api/state', '/api/notifications'):
+        elif self.path in ('/api/state', '/api/notifications', '/api/profile_options'):
             self.api(self.path[5:], {})
         else:
             self.reply(404, b'{}')
@@ -1045,7 +1069,7 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, path, data):
         cookie = SimpleCookie(self.headers.get('Cookie', ''))
         token = cookie[COOKIE].value if COOKIE in cookie else None
-        writable = path not in ('state', 'avatar', 'notifications')
+        writable = path not in ('state', 'avatar', 'notifications', 'profile_options')
         try:
             if self.server.cloud:
                 body, token = self.server.cloud.run(lambda state: notifications.after_action(path, data, state, token, action), writable)
