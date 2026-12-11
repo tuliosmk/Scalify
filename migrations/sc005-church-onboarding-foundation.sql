@@ -97,4 +97,30 @@ CREATE TABLE scalify_onboarding.volunteer_invites (
         REFERENCES scalify_onboarding.memberships (church_id, account_id)
 );
 
+CREATE TABLE scalify_onboarding.schedule_events (
+    church_id uuid NOT NULL,
+    department_id uuid NOT NULL,
+    id uuid NOT NULL DEFAULT gen_random_uuid(),
+    event_date date NOT NULL,
+    title text NOT NULL CHECK (btrim(title) <> ''),
+    published_at timestamptz,
+    PRIMARY KEY (church_id, department_id, id),
+    FOREIGN KEY (church_id, department_id)
+        REFERENCES scalify_onboarding.departments (church_id, id)
+);
+
+CREATE TABLE scalify_onboarding.schedule_assignments (
+    church_id uuid NOT NULL,
+    department_id uuid NOT NULL,
+    event_id uuid NOT NULL,
+    id uuid NOT NULL DEFAULT gen_random_uuid(),
+    account_id uuid NOT NULL,
+    duty text NOT NULL CHECK (btrim(duty) <> ''),
+    PRIMARY KEY (church_id, department_id, event_id, id),
+    FOREIGN KEY (church_id, department_id, event_id)
+        REFERENCES scalify_onboarding.schedule_events (church_id, department_id, id),
+    FOREIGN KEY (church_id, account_id)
+        REFERENCES scalify_onboarding.memberships (church_id, account_id)
+);
+
 COMMIT;
