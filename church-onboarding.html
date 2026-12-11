@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/church-onboarding.css">
   <script src="/church-onboarding.js" defer></script>
+  <script src="/municipality-select.js" defer></script>
 </head>
 <body class="church-onboarding">
   <header class="onboarding-header">
@@ -23,6 +24,11 @@
         <button type="button" data-action="accept-invite"><span>Entrar com código</span><small>Use o convite que você recebeu.</small></button>
         <button type="button" data-action="login"><span>Acessar minha conta</span><small>Entre com e-mail, WhatsApp ou usuário.</small></button>
       </div>
+      <form id="invite-code-first" hidden>
+        <h2>Entrar com código</h2>
+        <label>Código do convite <input name="code" maxlength="43" autocomplete="off" required></label>
+        <button class="primary" type="submit">Validar código</button>
+      </form>
       <form id="request-code" hidden>
         <h2 id="chosen-action"></h2>
         <div class="form-grid">
@@ -49,8 +55,9 @@
       <form id="create-church" hidden>
         <h2>Criar uma igreja</h2>
         <label>Nome da igreja <input name="name" maxlength="160" required></label>
-        <label>Cidade <input name="city" maxlength="160" required></label>
-        <label>UF <input name="state_code" pattern="[A-Za-z]{2}" maxlength="2" required></label>
+        <label>UF <select name="state_code" required disabled><option value="">Selecione a UF</option></select></label>
+        <label>Município <select name="city" required disabled><option value="">Selecione o município</option></select></label>
+        <p id="municipality-status" role="status"></p>
         <button class="primary" type="submit">Criar igreja</button>
       </form>
       <form id="accept-invite" hidden>
@@ -72,10 +79,10 @@
           <button class="primary" type="submit">Criar departamento</button>
         </form>
         <form id="send-invite" hidden>
-          <h3>Gerar convite de voluntário</h3>
+          <h3>Convidar voluntário</h3>
           <label>Departamento <select id="invite-department" name="department_id" required></select></label>
           <label>E-mail do convidado <input name="recipient_email" type="email" maxlength="160" required></label>
-          <button class="primary" type="submit">Gerar convite</button>
+          <button class="primary" type="submit">Gerar e enviar convite</button>
           <p id="invite-result" role="status" hidden></p>
         </form>
       </section>

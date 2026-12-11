@@ -22,6 +22,7 @@ let config;
 let action;
 let email;
 let registration;
+let inviteCode;
 let identifier;
 let accessToken;
 let otpDeadline = 0;
@@ -133,6 +134,10 @@ choice.addEventListener("click", event => {
   const button = event.target.closest("[data-action]");
   if (!button) return;
   action = button.dataset.action;
+  if (action === "accept-invite") {
+    show(document.querySelector("#invite-code-first"));
+    return;
+  }
   if (action === "login") {
     show(document.querySelector("#request-login"));
     return;
@@ -146,7 +151,7 @@ choice.addEventListener("click", event => {
 });
 
 restart.addEventListener("click", () => {
-  accessToken = email = action = registration = identifier = undefined;
+  accessToken = email = action = registration = identifier = inviteCode = undefined;
   for (const form of forms) form.reset();
   resendHint.textContent = "";
   inviteResult.textContent = '';
@@ -174,10 +179,19 @@ async function requestOtp(retrying = false) {
   startResend();
 }
 
+onSubmit("invite-code-first", async ({code}) => {
+  const candidate = code.trim();
+  await jsonRequest("/api/onboarding/check-invite", {}, {code: candidate});
+  inviteCode = candidate;
+  document.querySelector("#chosen-action").textContent = "Complete seu cadastro";
+  show(document.querySelector("#request-code"), "Convite válido. Complete seus dados e confirme seu e-mail.");
+});
+
 onSubmit("request-code", async fields => {
   const {email: submittedEmail, ...profile} = fields;
   email = submittedEmail.trim();
   registration = profile;
+  if (action === "accept-invite") await jsonRequest("/api/onboarding/check-invite", {}, {code: inviteCode, email});
   await requestOtp();
 });
 
@@ -232,6 +246,12 @@ onSubmit("verify-code", async ({token}) => {
   }
   if (action === "login") {
     showChurchAccess(context);
+  } else if (action === "accept-invite") {
+    const result = await onboarding("accept-invite", {code: inviteCode});
+    const context = await onboarding("session", {});
+    showChurchAccess(context, "Convite aceito com sucesso.");
+    const joined = context.profiles.find(p => p.church_id === result.church_id && p.department_id === result.department_id && p.role === "volunteer");
+    if (joined) await openSchedule(joined);
   } else {
     show(document.getElementById(action));
   }
@@ -276,7 +296,7 @@ function showChurchAccess(session, message = "") {
   if ([...churchSelect.options].some(option => option.value === selectedChurch)) {
     churchSelect.value = selectedChurch;
   }
-  departments = session.departments;
+  departments = session.departments.filter(d => session.profiles.some(p => p.church_id === d.church_id && (p.role === 'admin' || (p.role === 'leader' && p.department_id === d.id))));
   show(churchAccess, message);
   setup.hidden = churchSelect.options.length === 0;
   updateDepartments();
@@ -327,10 +347,10 @@ async function openSchedule(profile) {
 
 function updateDepartments() {
   const fixedDepartment = departments.length === 1 && churchSelect.options.length === 0;
-  const options = departments.map(d => new Option(d.church_name + " · " + d.name, d.id));
+  const options = departments.map(d => new Option(d.church_name + " · " + d.name, d.church_id + ":" + d.id));
   departmentSelect.replaceChildren(...(fixedDepartment ? options : [new Option("Selecione o departamento", ""), ...options]));
   departmentSelect.disabled = fixedDepartment;
-  invite.hidden = departmentSelect.options.length === 0;
+  invite.hidden = departments.length === 0;
   inviteResult.textContent = "";
   inviteResult.hidden = true;
 }
@@ -347,14 +367,14 @@ onSubmit("setup-department", async fields => {
 });
 
 onSubmit("send-invite", async fields => {
-  const department = departments.find(item => item.id === departmentSelect.value);
-  if (!department) throw new Error("Selecione o departamento do convite.");
+  const department = departments.find(item => item.church_id + ":" + item.id === departmentSelect.value);
+  if (invite.hidden || !department) throw new Error("Selecione o departamento do convite.");
   const result = await onboarding("issue-invite", {
     recipient_email: fields.recipient_email,
     church_id: department.church_id,
     department_id: department.id,
   });
-  inviteResult.textContent = "Código do convite: " + result.code;
+  inviteResult.textContent = (result.delivery === "sent" ? "Convite enviado por e-mail. " : result.delivery === "failed" ? "Não foi possível enviar o e-mail. Compartilhe o código manualmente. " : "Envio por e-mail não configurado. Compartilhe o código manualmente. ") + "Código do convite: " + result.code;
   inviteResult.hidden = false;
   status.textContent = "";
 });
