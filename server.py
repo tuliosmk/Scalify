@@ -543,7 +543,7 @@ def sc005_granted_profiles(state, account_id):
 def sc005_active_profile(state, user, session):
     profiles = sc005_granted_profiles(state, user['id'])
     saved = session.get('sc005_profile')
-    return saved if saved in profiles else (profiles[0] if len(profiles) == 1 else None)
+    return saved if saved in profiles else next((profile for profile in profiles if profile['role'] == 'admin'), profiles[0] if len(profiles) == 1 else None)
 
 
 def sc005_visible_ids(state, profile):
@@ -655,7 +655,13 @@ def action(path, data, state, token):
             return {}, replacement_token
         if path != 'logout':
             raise Problem('Crie sua nova senha para continuar.', 403)
+    scope = state.get('sc005_scope', {})
+    scoped = bool(scope) and user['id'] in scope.get('pilot_account_ids', [])
     if path in ('profile_options', 'select_profile'):
+        if not scoped:
+            if path == 'select_profile':
+                raise Problem('A seleção de perfil não está habilitada para esta conta.', 403)
+            return {'profiles': [], 'active': None}, None
         profiles = {
             (item['church_id'], item['department_id'], item['role']): item
             for item in sc005_granted_profiles(state, user['id'])
@@ -676,7 +682,6 @@ def action(path, data, state, token):
             session['sc005_profile'] = selection
         active = sc005_active_profile(state, user, session)
         return {'profiles': list(profiles.values()), 'active': active}, None
-    scoped = 'sc005_scope' in state
     active_profile = sc005_active_profile(state, user, session) if scoped else None
     profile_role = active_profile['role'] if active_profile else None
     owner = user['role'] == 'owner' and (not scoped or profile_role == 'admin')
@@ -750,7 +755,7 @@ def action(path, data, state, token):
     if path == 'state':
         scope = state.get('sc005_scope', {})
         department = scope.get('department', {})
-        profiles = sc005_granted_profiles(state, user['id'])
+        profiles = sc005_granted_profiles(state, user['id']) if scoped else []
         for profile in profiles:
             profile['department_name'] = department.get('name') if profile['department_id'] == department.get('id') else None
         visible_rows, visible_users, visible_requests = rows, users, requests
