@@ -43,7 +43,7 @@ def create_church(db, account_id, name, city, state_code):
 
 
 def issue_volunteer_invite(db, account_id, church_id, department_id, recipient_email):
-    """Return a one-time token for an Admin's own department in their church."""
+    """Return a one-time volunteer token for a department the issuer may manage."""
     recipient_email = recipient_email.strip().lower()
     if not recipient_email:
         raise OnboardingError("Informe o e-mail do convidado.")
@@ -54,13 +54,20 @@ def issue_volunteer_invite(db, account_id, church_id, department_id, recipient_e
             """
             INSERT INTO scalify_onboarding.volunteer_invites
                 (church_id, department_id, issued_by, recipient_email, token_digest, expires_at)
-            SELECT d.church_id, d.id, a.account_id, %s, %s, statement_timestamp() + %s
+            SELECT d.church_id, d.id, %s, %s, %s, statement_timestamp() + %s
             FROM scalify_onboarding.departments d
-            JOIN scalify_onboarding.church_admins a USING (church_id)
-            WHERE d.church_id = %s AND d.id = %s AND a.account_id = %s
+            WHERE d.church_id = %s AND d.id = %s
+              AND (
+                EXISTS (SELECT 1 FROM scalify_onboarding.church_admins a
+                        WHERE a.church_id = d.church_id AND a.account_id = %s)
+                OR EXISTS (SELECT 1 FROM scalify_onboarding.department_roles r
+                           WHERE r.church_id = d.church_id AND r.department_id = d.id
+                             AND r.account_id = %s AND r.role = 'leader')
+              )
             RETURNING id
             """,
-            (recipient_email, digest, timedelta(days=2), church_id, department_id, account_id),
+            (account_id, recipient_email, digest, timedelta(days=2), church_id, department_id,
+             account_id, account_id),
         ).fetchone()
         if row is None:
             raise OnboardingError("Convite indisponível para este departamento.")
