@@ -10,6 +10,7 @@ COPY app.js style.css index.html server.py notifications.py avatar_store.py clou
 COPY manifest.webmanifest pwa.js sw.js scalify-192.png scalify-512.png ./
 COPY scalify-tokens.css ./
 COPY assets/ ./assets/
+COPY previa-perfis.html previa-perfis.css previa-perfis.js ./
 USER scalify
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=12s --start-period=15s --retries=3 \
