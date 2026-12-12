@@ -45,8 +45,8 @@ def create_church(db, account_id, name, city, state_code):
 def issue_volunteer_invite(db, account_id, church_id, department_id, recipient_email):
     """Return a one-time volunteer token for a department the issuer may manage."""
     recipient_email = recipient_email.strip().lower()
-    if not recipient_email:
-        raise OnboardingError("Informe o e-mail do convidado.")
+    if re.fullmatch(r"[^\s,;<>@]+@[^\s,;<>@]+\.[^\s,;<>@]+", recipient_email) is None:
+        raise OnboardingError("Informe um e-mail válido do convidado.")
     token = token_urlsafe(32)
     digest = sha256(token.encode("ascii")).digest()
     with db.transaction():
@@ -72,6 +72,26 @@ def issue_volunteer_invite(db, account_id, church_id, department_id, recipient_e
         if row is None:
             raise OnboardingError("Convite indisponível para este departamento.")
     return row[0], token
+
+
+def check_volunteer_invite(db, token, email=None):
+    """Preflight a high-entropy invite without returning recipient information."""
+    if not isinstance(token, str) or re.fullmatch(r"[A-Za-z0-9_-]{43}", token) is None:
+        raise OnboardingError("Convite indisponível.")
+    digest = sha256(token.encode("ascii")).digest()
+    if email is not None and not isinstance(email, str):
+        raise OnboardingError("Convite indisponível.")
+    email = email.strip().lower() if email is not None else None
+    row = db.execute(
+        """
+        SELECT 1 FROM scalify_onboarding.volunteer_invites
+        WHERE token_digest = %s AND revoked_at IS NULL AND accepted_at IS NULL
+          AND expires_at > statement_timestamp()
+          AND (%s::text IS NULL OR recipient_email = %s)
+        """, (digest, email, email),
+    ).fetchone()
+    if row is None:
+        raise OnboardingError("Convite indisponível ou e-mail incompatível.")
 
 
 def accept_volunteer_invite(db, account_id, token):

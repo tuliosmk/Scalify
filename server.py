@@ -21,7 +21,9 @@ from uuid import UUID
 
 import avatar_store
 from church_identity import bind_verified_identity, login_email, register_account_profile
-from church_onboarding import OnboardingError, accept_volunteer_invite, create_church, create_department, issue_volunteer_invite
+from onboarding_invite_mail import send_invite_email
+from municipality_catalog import canonical_municipality
+from church_onboarding import check_volunteer_invite, OnboardingError, accept_volunteer_invite, create_church, create_department, issue_volunteer_invite
 from church_profiles import church_profiles, published_schedule
 from onboarding_auth import OnboardingAuthError, email_login, verify_onboarding_login
 import notifications
@@ -32,6 +34,8 @@ ROLES = ('Redação', 'Foto', 'Vídeo', 'Vídeo Reels', 'Vídeo TV', 'Designer',
 ASSETS = {'/comecar': ('church-onboarding.html', 'text/html'),
           '/church-onboarding.css': ('church-onboarding.css', 'text/css'),
           '/church-onboarding.js': ('church-onboarding.js', 'text/javascript'),
+          '/municipality-select.js': ('municipality-select.js', 'text/javascript'),
+          '/municipios-ibge.json': ('municipios-ibge.json', 'application/json'),
           '/previa-perfis': ('previa-perfis.html', 'text/html'),
           '/previa-perfis.css': ('previa-perfis.css', 'text/css'),
           '/previa-perfis.js': ('previa-perfis.js', 'text/javascript'),
@@ -1329,6 +1333,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self.server.cloud or not project_ref:
             return self.reply(404, b'{}')
         try:
+            if path == 'onboarding/check-invite':
+                email = data.get('email')
+                if email is not None and (not isinstance(email, str) or len(email) > 254):
+                    raise OnboardingError('Convite indisponível.')
+                with self.server.cloud.connect() as db:
+                    check_volunteer_invite(db, data.get('code'), email)
+                return self.reply(200, b'{}')
             if path in ('onboarding/request-login', 'onboarding/verify-login'):
                 identifier, token = data.get('identifier'), data.get('token')
                 verifying = path == 'onboarding/verify-login'
@@ -1384,7 +1395,8 @@ class Handler(BaseHTTPRequestHandler):
                     register_account_profile(db, account_id, *(data[field] for field in fields))
                     body = {}
                 elif path == 'onboarding/create-church':
-                    church_id = create_church(db, account_id, *(data[field] for field in fields))
+                    city, uf = canonical_municipality(data['city'], data['state_code'])
+                    church_id = create_church(db, account_id, data['name'], city, uf)
                     body = {'church_id': str(church_id)}
                 elif path == 'onboarding/schedule':
                     body = published_schedule(
@@ -1429,6 +1441,8 @@ class Handler(BaseHTTPRequestHandler):
                          'department_name': profile.department_name, 'role': profile.role}
                         for profile in church_profiles(db, account_id)
                     ]}
+            if path == 'onboarding/issue-invite':
+                body['delivery'] = send_invite_email(data['recipient_email'], body['code'])
             return self.reply(200, json.dumps(body).encode())
         except OnboardingAuthError as error:
             body = {'error': str(error)}
@@ -1443,7 +1457,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def api(self, path, data):
         if path in ('onboarding/session', 'onboarding/create-church', 'onboarding/accept-invite',
-                    'onboarding/register-profile', 'onboarding/request-login', 'onboarding/verify-login',
+                    'onboarding/register-profile', 'onboarding/request-login', 'onboarding/verify-login', 'onboarding/check-invite',
                     'onboarding/create-department', 'onboarding/issue-invite', 'onboarding/schedule'):
             return self.onboarding_api(path, data)
         cookie = SimpleCookie(self.headers.get('Cookie', ''))
