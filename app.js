@@ -440,10 +440,22 @@ function render() {
       <div class="login-brand"><img src="/scalify-icone-01.svg" alt="" width="52" height="52"><span>Scalify</span></div>
       <h1 id="login-title">Painel de Escalas</h1>
       <p class="meta">Consulte suas escalas e acompanhe os pedidos de troca.</p>
-      <form id="login"><label>E-mail, WhatsApp ou usuário<input name="login" autocomplete="username" placeholder="Seu identificador" maxlength="254" required></label>
+      <form id="login"><input type="hidden" name="mode" value="auto"><label>E-mail, WhatsApp ou usuário<input name="login" autocomplete="username" placeholder="Seu identificador" maxlength="254" required></label>
       <label for="login-password">Senha</label><div class="password-field"><input id="login-password" type="password" name="password" autocomplete="current-password" placeholder="Sua senha" required><button id="login-eye" type="button" aria-controls="login-password" aria-label="Mostrar senha" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg></button></div>
-      <button class="primary" type="submit">Entrar</button><p class="form-error status error" role="alert"></p></form><p><a id="login-recovery" href="/comecar?acao=recuperar">Esqueci minha senha / Entrar com código</a></p><p><a href="/comecar">Criar igreja / Entrar com convite</a></p>
+      <button class="primary" type="submit">Entrar</button><p class="form-error status error" role="alert"></p></form><p><button type="button" id="login-mode" class="login-mode-link" aria-pressed="false">Acessar conta anterior (usuário e senha)</button></p><p id="login-mode-note" class="meta" hidden>Modo conta anterior: informe apenas o usuário e a senha da conta antiga.</p><p><a id="login-recovery" href="/comecar?acao=recuperar">Esqueci minha senha / Entrar com código</a></p><p><a href="/comecar">Criar igreja / Entrar com convite</a></p>
       ${state.demo ? '<p class="meta">Teste com admin, rebeca ou cassia. Use a senha do seu ambiente de demonstração.</p>' : ''}</section>`;
+    $('#login-mode').onclick = () => {
+      if ($('#login button[type=submit]').disabled) return;
+      const form = $('#login'), mode = form.elements.namedItem('mode'), legacy = mode.value !== 'legacy';
+      mode.value = legacy ? 'legacy' : 'auto';
+      $('#login-mode').setAttribute('aria-pressed', String(legacy));
+      $('#login-mode').textContent = legacy ? 'Voltar ao acesso padrão' : 'Acessar conta anterior (usuário e senha)';
+      $('#login-mode-note').hidden = !legacy;
+      $('#login').querySelector('.form-error').textContent = '';
+      $('#login-password').value = '';
+      if ($('#login-password').type !== 'password') $('#login-eye').click();
+      form.elements.namedItem('login').focus();
+    };
     $('#login-recovery').onclick = () => {
       try { sessionStorage.setItem('scalify-recovery-identifier', $('#login').elements.namedItem('login').value); } catch {}
     };

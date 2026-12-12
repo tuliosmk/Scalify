@@ -1512,6 +1512,12 @@ class Handler(BaseHTTPRequestHandler):
         identifier, password = data.get('login'), data.get('password')
         if not isinstance(identifier, str) or not identifier.strip() or len(identifier) > 254 or not isinstance(password, str) or not 1 <= len(password) <= 128:
             return self.reply(401, '{"error":"Usuário ou senha inválidos."}'.encode())
+        mode = data.get('mode', 'auto')
+        if mode not in ('auto', 'legacy'):
+            return self.reply(401, '{"error":"Usuário ou senha inválidos."}'.encode())
+        if mode == 'legacy':
+            # Intentional legacy sign-in is independent and still validates the legacy password.
+            return self.legacy_api('login', data, clear_tenant=True)
         project_ref = os.environ.get('SCALIFY_ONBOARDING_PROJECT_REF', '')
         publishable_key = os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', '')
         if self.server.cloud and project_ref:
