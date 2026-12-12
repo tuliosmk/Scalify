@@ -40,6 +40,14 @@
         <label>E-mail <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
         <button class="primary" type="submit">Enviar código por e-mail</button>
       </form>
+      <form id="password-login" hidden>
+        <h2>Acessar minha conta</h2>
+        <label>E-mail, WhatsApp ou usuário <input name="identifier" autocomplete="username" maxlength="254" required></label>
+        <label>Senha <input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+        <button type="button" data-toggle-password="password" aria-pressed="false">Mostrar senha</button>
+        <button class="primary" type="submit">Entrar</button>
+        <button type="button" id="choose-otp-login">Esqueci minha senha / Entrar com código</button>
+      </form>
       <form id="request-login" hidden>
         <h2>Acessar minha conta</h2>
         <label>E-mail, WhatsApp ou usuário <input name="identifier" autocomplete="username" maxlength="254" required></label>
@@ -51,6 +59,16 @@
         <button class="primary" type="submit">Confirmar código</button>
         <button id="resend-code" type="button" disabled>Reenviar código</button>
         <p class="meta" id="resend-hint"></p>
+      </form>
+      <form id="set-password" hidden>
+        <h2>Defina sua senha</h2>
+        <p>Use uma senha de pelo menos 8 caracteres. Você poderá entrar com e-mail, WhatsApp ou usuário.</p>
+        <label>Senha <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label>
+        <button type="button" data-toggle-password="password" aria-pressed="false">Mostrar senha</button>
+        <label>Confirme a senha <input name="confirmation" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label>
+        <button type="button" data-toggle-password="confirmation" aria-pressed="false">Mostrar confirmação</button>
+        <button class="primary" type="submit">Salvar senha e continuar</button>
+        <button type="button" id="continue-otp-only" hidden>Continuar com código</button>
       </form>
       <form id="create-church" hidden>
         <h2>Criar uma igreja</h2>
