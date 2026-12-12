@@ -411,6 +411,8 @@ function renderProfileSelect() {
 
 function render() {
   const user = state.user;
+  $('.identity small').textContent = user ? 'Mídia Verbo Janga' : 'Painel de Escalas';
+  document.title = user ? 'Scalify | Mídia Verbo Janga' : 'Scalify | Painel de Escalas';
   renderProfileSelect();
   const needsPassword = Boolean(user?.must_change_password);
   $('#logout').hidden = !user || needsPassword;
@@ -438,11 +440,25 @@ function render() {
       <div class="login-brand"><img src="/scalify-icone-01.svg" alt="" width="52" height="52"><span>Scalify</span></div>
       <h1 id="login-title">Painel de Escalas</h1>
       <p class="meta">Consulte suas escalas e acompanhe os pedidos de troca.</p>
-      <form id="login"><label>Usuário<input name="login" autocomplete="username" placeholder="Seu usuário" required></label>
-      <label>Senha<input type="password" name="password" autocomplete="current-password" placeholder="Sua senha" required></label>
-      <button class="primary">Entrar</button><p class="form-error status error" role="alert"></p></form>
+      <form id="login"><label>E-mail, WhatsApp ou usuário<input name="login" autocomplete="username" placeholder="Seu identificador" maxlength="254" required></label>
+      <label for="login-password">Senha</label><div class="password-field"><input id="login-password" type="password" name="password" autocomplete="current-password" placeholder="Sua senha" required><button id="login-eye" type="button" aria-controls="login-password" aria-label="Mostrar senha" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg></button></div>
+      <button class="primary" type="submit">Entrar</button><p class="form-error status error" role="alert"></p></form><p><a id="login-recovery" href="/comecar?acao=recuperar">Esqueci minha senha / Entrar com código</a></p><p><a href="/comecar">Criar igreja / Entrar com convite</a></p>
       ${state.demo ? '<p class="meta">Teste com admin, rebeca ou cassia. Use a senha do seu ambiente de demonstração.</p>' : ''}</section>`;
-    bind('login', async fields => { await api('login', {...fields, device:localStorage.getItem('scalify.push.device')}); active = 'schedule'; await refresh(); });
+    $('#login-recovery').onclick = () => {
+      try { sessionStorage.setItem('scalify-recovery-identifier', $('#login').elements.namedItem('login').value); } catch {}
+    };
+    $('#login-eye').onclick = () => {
+      const field = $('#login-password'), eye = $('#login-eye'), visible = field.type === 'password';
+      field.type = visible ? 'text' : 'password';
+      eye.setAttribute('aria-pressed', String(visible));
+      eye.setAttribute('aria-label', visible ? 'Ocultar senha' : 'Mostrar senha');
+      eye.querySelector('svg').innerHTML = visible ? '<path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A12 12 0 0 1 12 5c6.2 0 10 7 10 7a15 15 0 0 1-2.2 2.9M6.6 6.6C3.7 8.6 2 12 2 12s3.8 7 10 7c1.6 0 3-0.4 4.4-1.1"/>' : '<path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/>';
+    };
+    bind('login', async fields => {
+      const result = await api('unified-login', {...fields, device:localStorage.getItem('scalify.push.device')});
+      if (result.redirect === '/igreja') { location.replace('/igreja'); return; }
+      active = 'schedule'; await refresh();
+    });
     return;
   }
   if (needsPassword) {
