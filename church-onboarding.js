@@ -109,7 +109,7 @@ function onSubmit(id, submit) {
     event.preventDefault();
     if (submitting || (id === "verify-code" && Date.now() < verifyDeadline)) return;
     submitting = true;
-    const button = form.querySelector("button");
+    const button = form.querySelector('button[type="submit"]');
     button.disabled = true;
     refreshResend();
     restart.disabled = true;
@@ -139,7 +139,7 @@ choice.addEventListener("click", event => {
     return;
   }
   if (action === "login") {
-    show(document.querySelector("#request-login"));
+    show(document.querySelector("#password-login"));
     return;
   }
   if (accessToken) {
@@ -153,6 +153,11 @@ choice.addEventListener("click", event => {
 restart.addEventListener("click", () => {
   accessToken = email = action = registration = identifier = inviteCode = undefined;
   for (const form of forms) form.reset();
+  for (const toggle of document.querySelectorAll("[data-toggle-password]")) {
+    toggle.form.elements.namedItem(toggle.dataset.togglePassword).type = "password";
+    toggle.setAttribute("aria-pressed", "false");
+    toggle.textContent = toggle.dataset.togglePassword === "confirmation" ? "Mostrar confirmação" : "Mostrar senha";
+  }
   resendHint.textContent = "";
   inviteResult.textContent = '';
   inviteResult.hidden = true;
@@ -193,6 +198,40 @@ onSubmit("request-code", async fields => {
   registration = profile;
   if (action === "accept-invite") await jsonRequest("/api/onboarding/check-invite", {}, {code: inviteCode, email});
   await requestOtp();
+});
+
+document.querySelector("#choose-otp-login").addEventListener("click", () => {
+  const source = document.querySelector("#password-login");
+  document.querySelector("#request-login").elements.namedItem("identifier").value = source.elements.namedItem("identifier").value;
+  source.elements.namedItem("password").value = "";
+  show(document.querySelector("#request-login"));
+});
+
+for (const toggle of document.querySelectorAll("[data-toggle-password]")) {
+  toggle.addEventListener("click", () => {
+    const field = toggle.form.elements.namedItem(toggle.dataset.togglePassword);
+    const visible = field.type === "password";
+    field.type = visible ? "text" : "password";
+    toggle.setAttribute("aria-pressed", String(visible));
+    toggle.textContent = (visible ? "Ocultar " : "Mostrar ") + (toggle.dataset.togglePassword === "confirmation" ? "confirmação" : "senha");
+  });
+}
+
+async function enterContext(context, message = "") {
+  showChurchAccess(context, message);
+  if (context.profiles.length === 1) await openSchedule(context.profiles[0]);
+}
+
+onSubmit("password-login", async ({identifier: login, password}) => {
+  let session;
+  try {
+    session = await jsonRequest("/api/onboarding/password-login", {}, {identifier: login.trim(), password});
+  } finally {
+    document.querySelector("#password-login").elements.namedItem("password").value = "";
+  }
+  if (!session.access_token) throw new Error("Não foi possível confirmar a sessão.");
+  accessToken = session.access_token;
+  await enterContext(await onboarding("session", {}));
 });
 
 onSubmit("request-login", async fields => {
@@ -238,14 +277,19 @@ onSubmit("verify-code", async ({token}) => {
   let context;
   try {
     context = await onboarding("session", {});
-    if (registration) await onboarding("register-profile", registration);
+    if (registration && !context.has_profile) await onboarding("register-profile", registration);
   } catch (error) {
     accessToken = undefined;
     show(document.querySelector(action === "login" ? "#request-login" : "#request-code"));
     throw error;
   }
+  show(document.querySelector("#set-password"), "E-mail confirmado.");
+  document.querySelector("#continue-otp-only").hidden = action !== "login";
+});
+
+async function finishVerifiedOnboarding() {
   if (action === "login") {
-    showChurchAccess(context);
+    await enterContext(await onboarding("session", {}));
   } else if (action === "accept-invite") {
     const result = await onboarding("accept-invite", {code: inviteCode});
     const context = await onboarding("session", {});
@@ -254,6 +298,34 @@ onSubmit("verify-code", async ({token}) => {
     if (joined) await openSchedule(joined);
   } else {
     show(document.getElementById(action));
+  }
+}
+
+onSubmit("set-password", async ({password, confirmation}) => {
+  if (password !== confirmation) throw new Error("As senhas não são iguais.");
+  if (password.length < 8 || new TextEncoder().encode(password).length > 72) throw new Error("Use pelo menos 8 caracteres e no máximo 72 bytes.");
+  await onboarding("set-password", {password});
+  const form = document.querySelector("#set-password");
+  form.reset();
+  for (const toggle of form.querySelectorAll("[data-toggle-password]")) {
+    toggle.form.elements.namedItem(toggle.dataset.togglePassword).type = "password";
+    toggle.setAttribute("aria-pressed", "false");
+    toggle.textContent = toggle.dataset.togglePassword === "confirmation" ? "Mostrar confirmação" : "Mostrar senha";
+  }
+  await finishVerifiedOnboarding();
+});
+
+document.querySelector("#continue-otp-only").addEventListener("click", async () => {
+  if (submitting || action !== "login" || !accessToken) return;
+  submitting = true;
+  restart.disabled = true;
+  try {
+    await finishVerifiedOnboarding();
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    submitting = false;
+    restart.disabled = false;
   }
 });
 

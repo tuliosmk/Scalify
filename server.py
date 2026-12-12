@@ -25,7 +25,7 @@ from onboarding_invite_mail import send_invite_email
 from municipality_catalog import canonical_municipality
 from church_onboarding import check_volunteer_invite, OnboardingError, accept_volunteer_invite, create_church, create_department, issue_volunteer_invite
 from church_profiles import church_profiles, published_schedule
-from onboarding_auth import OnboardingAuthError, email_login, verify_onboarding_login
+from onboarding_auth import OnboardingAuthError, email_login, verify_onboarding_login, password_login, update_password
 import notifications
 
 ROOT = Path(__file__).resolve().parent
@@ -1340,6 +1340,17 @@ class Handler(BaseHTTPRequestHandler):
                 with self.server.cloud.connect() as db:
                     check_volunteer_invite(db, data.get('code'), email)
                 return self.reply(200, b'{}')
+            if path == 'onboarding/password-login':
+                identifier, password = data.get('identifier'), data.get('password')
+                if (not isinstance(identifier, str) or not identifier.strip() or len(identifier) > 254
+                        or not isinstance(password, str) or not 1 <= len(password) <= 128):
+                    raise OnboardingAuthError('Usuário ou senha inválidos.', 401)
+                with self.server.cloud.connect() as db:
+                    email = login_email(db, identifier)
+                if not email:
+                    raise OnboardingAuthError('Usuário ou senha inválidos.', 401)
+                token = password_login(project_ref, os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', ''), email, password)
+                return self.reply(200, json.dumps({'access_token': token}).encode())
             if path in ('onboarding/request-login', 'onboarding/verify-login'):
                 identifier, token = data.get('identifier'), data.get('token')
                 verifying = path == 'onboarding/verify-login'
@@ -1369,6 +1380,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.headers.get('Authorization'), project_ref,
                 os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', ''),
             )
+            if path == 'onboarding/set-password':
+                update_password(project_ref, os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', ''),
+                                self.headers.get('Authorization'), data.get('password'))
+                return self.reply(200, b'{}')
             fields = {
                 'onboarding/create-church': ('name', 'city', 'state_code'),
                 'onboarding/accept-invite': ('code',),
@@ -1431,7 +1446,7 @@ class Handler(BaseHTTPRequestHandler):
                         """,
                         (account_id, account_id),
                     ).fetchall()
-                    body = {'departments': [
+                    body = {'has_profile': db.execute('SELECT 1 FROM scalify_onboarding.account_profiles WHERE account_id = %s', (account_id,)).fetchone() is not None, 'departments': [
                         {'church_id': str(church), 'id': str(department), 'name': name,
                          'church_name': church_name}
                         for church, department, name, church_name in departments
@@ -1458,6 +1473,7 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, path, data):
         if path in ('onboarding/session', 'onboarding/create-church', 'onboarding/accept-invite',
                     'onboarding/register-profile', 'onboarding/request-login', 'onboarding/verify-login', 'onboarding/check-invite',
+                    'onboarding/password-login', 'onboarding/set-password',
                     'onboarding/create-department', 'onboarding/issue-invite', 'onboarding/schedule'):
             return self.onboarding_api(path, data)
         cookie = SimpleCookie(self.headers.get('Cookie', ''))

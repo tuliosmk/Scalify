@@ -105,3 +105,56 @@ def email_login(project_ref, publishable_key, email, token=None):
         raise OnboardingAuthError("Não foi possível acessar sua conta agora.", 503) from error
     except (URLError, TimeoutError, ValueError, KeyError, TypeError) as error:
         raise OnboardingAuthError("Não foi possível acessar sua conta agora.", 503) from error
+
+
+def password_login(project_ref, publishable_key, email, password):
+    """Authenticate using the verified alias's email, without exposing the alias mapping."""
+    if not re.fullmatch(r"[a-z0-9]{20}", project_ref) or not publishable_key.startswith("sb_publishable_"):
+        raise OnboardingAuthError("Usuário ou senha inválidos.", 401)
+    request = Request(
+        f"https://{project_ref}.supabase.co/auth/v1/token?grant_type=password",
+        data=json.dumps({"email": email, "password": password}).encode(),
+        headers={"apikey": publishable_key, "Content-Type": "application/json"},
+    )
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=5) as response:
+            payload = response.read(65_537)
+            if len(payload) > 65_536:
+                raise ValueError
+            session = json.loads(payload)
+            token = session["access_token"]
+            if not isinstance(token, str) or not token:
+                raise ValueError
+            return token
+    except (HTTPError, URLError, TimeoutError, ValueError, KeyError, TypeError) as error:
+        # Provider errors are deliberately neutral, including rate limits;
+        # callers cannot distinguish an unknown alias through HTTP status.
+        raise OnboardingAuthError("Usuário ou senha inválidos.", 401) from error
+
+
+def update_password(project_ref, publishable_key, authorization, password):
+    """Update the authenticated Supabase account, never storing plaintext locally."""
+    if not isinstance(password, str) or not 8 <= len(password) or len(password.encode("utf-8")) > 72:
+        raise OnboardingAuthError("Use uma senha de 8 a 72 bytes.", 400)
+    if not re.fullmatch(r"[a-z0-9]{20}", project_ref) or not publishable_key.startswith("sb_publishable_"):
+        raise OnboardingAuthError("Não foi possível salvar a senha agora.", 503)
+    if not re.fullmatch(r"Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", authorization or "", re.IGNORECASE):
+        raise OnboardingAuthError("Entre novamente para continuar.", 401)
+    request = Request(
+        f"https://{project_ref}.supabase.co/auth/v1/user",
+        method="PUT", data=json.dumps({"password": password}).encode(),
+        headers={"apikey": publishable_key, "Authorization": authorization, "Content-Type": "application/json"},
+    )
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=5) as response:
+            response.read(65_537)
+    except HTTPError as error:
+        if error.code in (400, 422):
+            raise OnboardingAuthError("A senha não atende aos requisitos ou precisa de nova verificação.", 400) from error
+        if error.code in (401, 403):
+            raise OnboardingAuthError("Entre novamente para continuar.", 401) from error
+        if error.code == 429:
+            raise OnboardingAuthError("Muitas tentativas. Aguarde antes de tentar novamente.", 429) from error
+        raise OnboardingAuthError("Não foi possível salvar a senha agora.", 503) from error
+    except (URLError, TimeoutError, ValueError) as error:
+        raise OnboardingAuthError("Não foi possível salvar a senha agora.", 503) from error
