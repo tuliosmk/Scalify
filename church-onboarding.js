@@ -144,6 +144,7 @@ function onSubmit(id, submit) {
     button.disabled = true;
     refreshResend();
     restart.disabled = true;
+    if (panelMode) for (const elem of [tenantProfile, document.querySelector('#tenant-schedules'), document.querySelector('#tenant-logout')]) elem.disabled = true;
     form.setAttribute("aria-busy", "true");
     status.textContent = "Aguarde…";
     try {
@@ -154,6 +155,7 @@ function onSubmit(id, submit) {
       form.removeAttribute("aria-busy");
       button.disabled = false;
       restart.disabled = false;
+      if (panelMode) for (const elem of [tenantProfile, document.querySelector('#tenant-schedules'), document.querySelector('#tenant-logout')]) elem.disabled = false;
       submitting = false;
       refreshResend();
       refreshVerify();
@@ -495,13 +497,15 @@ onSubmit("send-invite", async fields => {
 });
 
 tenantProfile.addEventListener("change", () => {
+  if (submitting) { if (activeTenantProfile) tenantProfile.value = tenantProfileKey(activeTenantProfile); return; }
   const profile = currentSession?.profiles.find(p => tenantProfileKey(p) === tenantProfile.value);
   if (profile) void openSchedule(profile);
 });
 document.querySelector("#tenant-schedules").addEventListener("click", () => {
-  if (activeTenantProfile) void openSchedule(activeTenantProfile);
+  if (!submitting && activeTenantProfile) void openSchedule(activeTenantProfile);
 });
 document.querySelector("#tenant-logout").addEventListener("click", async event => {
+  if (submitting) return;
   event.currentTarget.disabled = true;
   try {
     await jsonRequest("/api/onboarding/logout", {}, {});
