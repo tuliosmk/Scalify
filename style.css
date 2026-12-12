@@ -423,3 +423,6 @@ main button, dialog button { border-radius: var(--radius-button); }
     max-inline-size: 100%;
   }
 }
+
+.login .login-mode-link { padding:0; min-height:44px; border:0; background:transparent; text-decoration:underline; color:var(--a); text-align:left; font-weight:600; }
+.login .login-mode-link:hover:not(:disabled) { background:transparent; color:var(--t); }

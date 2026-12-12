@@ -14,7 +14,8 @@
 <body class="church-onboarding">
   <header class="onboarding-header">
     <a href="/" aria-label="Scalify"><img class="onboarding-logo" width="1050" height="362" src="/scalify-logo-01.svg" alt="Scalify"></a>
-    <a href="/">Já tenho acesso à minha igreja</a>
+    <a id="onboarding-login-link" href="/">Já tenho acesso à minha igreja</a>
+    <div id="tenant-header-actions" hidden><label>Tema <select id="tenant-theme" aria-label="Tema visual"><option>Pure</option><option>Forest</option><option>Lavender</option><option>Blossom</option><option>Midnight</option><option>Sage</option></select></label><button id="tenant-logout" type="button">Sair</button></div>
   </header>
   <main class="onboarding-main">
     <section class="onboarding-panel" aria-labelledby="onboarding-title">
@@ -43,13 +44,13 @@
       <form id="password-login" hidden>
         <h2>Acessar minha conta</h2>
         <label>E-mail, WhatsApp ou usuário <input name="identifier" autocomplete="username" maxlength="254" required></label>
-        <label>Senha <input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
-        <button type="button" data-toggle-password="password" aria-pressed="false">Mostrar senha</button>
+        <label for="onboard-login-password">Senha</label><div class="password-field"><input id="onboard-login-password" name="password" type="password" autocomplete="current-password" maxlength="128" required><button type="button" data-toggle-password="password" aria-controls="onboard-login-password" aria-label="Mostrar senha" aria-pressed="false"></button></div>
         <button class="primary" type="submit">Entrar</button>
         <button type="button" id="choose-otp-login">Esqueci minha senha / Entrar com código</button>
       </form>
       <form id="request-login" hidden>
-        <h2>Acessar minha conta</h2>
+        <h2>Entre com código</h2>
+        <p class="meta">O código é enviado para contas com e-mail confirmado. Se sua conta antiga não possui e-mail vinculado, fale com a administração da igreja.</p>
         <label>E-mail, WhatsApp ou usuário <input name="identifier" autocomplete="username" maxlength="254" required></label>
         <button class="primary" type="submit">Enviar código de acesso</button>
       </form>
@@ -63,10 +64,8 @@
       <form id="set-password" hidden>
         <h2>Defina sua senha</h2>
         <p>Use uma senha de pelo menos 8 caracteres. Você poderá entrar com e-mail, WhatsApp ou usuário.</p>
-        <label>Senha <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label>
-        <button type="button" data-toggle-password="password" aria-pressed="false">Mostrar senha</button>
-        <label>Confirme a senha <input name="confirmation" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label>
-        <button type="button" data-toggle-password="confirmation" aria-pressed="false">Mostrar confirmação</button>
+        <label for="onboard-new-password">Senha</label><div class="password-field"><input id="onboard-new-password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" required><button type="button" data-toggle-password="password" aria-controls="onboard-new-password" aria-label="Mostrar senha" aria-pressed="false"></button></div>
+        <label for="onboard-confirm-password">Confirme a senha</label><div class="password-field"><input id="onboard-confirm-password" name="confirmation" type="password" autocomplete="new-password" minlength="8" maxlength="72" required><button type="button" data-toggle-password="confirmation" aria-controls="onboard-confirm-password" aria-label="Mostrar confirmação" aria-pressed="false"></button></div>
         <button class="primary" type="submit">Salvar senha e continuar</button>
         <button type="button" id="continue-otp-only" hidden>Continuar com código</button>
       </form>
@@ -85,6 +84,7 @@
       </form>
       <section id="church-access" hidden aria-labelledby="church-access-title">
         <h2 id="church-access-title">Minhas igrejas</h2>
+        <nav id="tenant-nav" aria-label="Navegação principal" hidden><button type="button" id="tenant-schedules">Escalas</button><label>Perfil ativo <select id="tenant-profile" aria-label="Perfil ativo"></select></label></nav>
         <ul id="church-profiles"></ul>
         <section id="church-schedule" hidden aria-labelledby="church-schedule-title">
           <h3 id="church-schedule-title" tabindex="-1">Escalas</h3>

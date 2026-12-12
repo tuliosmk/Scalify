@@ -18,6 +18,11 @@ const scheduleTitle = document.querySelector("#church-schedule-title");
 const churchEvents = document.querySelector("#church-events");
 let scheduleRequest = 0;
 let departments = [];
+const panelMode = location.pathname === "/igreja";
+const tenantProfile = document.querySelector("#tenant-profile");
+let currentSession;
+let activeTenantProfile;
+const tenantProfileKey = p => JSON.stringify([p.church_id, p.department_id, p.role]);
 let config;
 let action;
 let email;
@@ -75,7 +80,7 @@ function show(element, message = "") {
 }
 
 async function jsonRequest(url, headers = {}, payload) {
-  const options = {cache: "no-store", credentials: "omit", redirect: "error"};
+  const options = {cache: "no-store", credentials: url.startsWith("/") ? "same-origin" : "omit", redirect: "error"};
   if (payload !== undefined) {
     Object.assign(options, {
       method: "POST",
@@ -99,8 +104,34 @@ function auth(endpoint, payload) {
   return jsonRequest(config.auth_url + "/" + endpoint, {apikey: config.publishable_key}, payload);
 }
 
-function onboarding(endpoint, payload) {
-  return jsonRequest("/api/onboarding/" + endpoint, {Authorization: "Bearer " + accessToken}, payload);
+async function onboarding(endpoint, payload) {
+  try {
+    return await jsonRequest("/api/onboarding/" + endpoint, accessToken ? {Authorization: "Bearer " + accessToken} : {}, payload);
+  } catch (error) {
+    if (panelMode && error.status === 401) {
+      await jsonRequest("/api/onboarding/logout", {}, {}).catch(() => {});
+      location.replace("/");
+    }
+    throw error;
+  }
+}
+
+async function enterTenantPanel(preferred) {
+  await onboarding("session-cookie", {});
+  accessToken = undefined;
+  if (preferred) {
+    try { sessionStorage.setItem("scalify-active-tenant-profile", tenantProfileKey(preferred)); } catch {}
+  }
+  location.replace("/igreja");
+}
+
+const eyeOpen = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg>';
+const eyeClosed = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A12 12 0 0 1 12 5c6.2 0 10 7 10 7a15 15 0 0 1-2.2 2.9M6.6 6.6C3.7 8.6 2 12 2 12s3.8 7 10 7c1.6 0 3-0.4 4.4-1.1"/></svg>';
+function updateEye(toggle, visible) {
+  toggle.form.elements.namedItem(toggle.dataset.togglePassword).type = visible ? "text" : "password";
+  toggle.setAttribute("aria-pressed", String(visible));
+  toggle.setAttribute("aria-label", (visible ? "Ocultar " : "Mostrar ") + (toggle.dataset.togglePassword === "confirmation" ? "confirmação" : "senha"));
+  toggle.innerHTML = visible ? eyeClosed : eyeOpen;
 }
 
 function onSubmit(id, submit) {
@@ -113,6 +144,7 @@ function onSubmit(id, submit) {
     button.disabled = true;
     refreshResend();
     restart.disabled = true;
+    if (panelMode) for (const elem of [tenantProfile, document.querySelector('#tenant-schedules'), document.querySelector('#tenant-logout')]) elem.disabled = true;
     form.setAttribute("aria-busy", "true");
     status.textContent = "Aguarde…";
     try {
@@ -123,6 +155,7 @@ function onSubmit(id, submit) {
       form.removeAttribute("aria-busy");
       button.disabled = false;
       restart.disabled = false;
+      if (panelMode) for (const elem of [tenantProfile, document.querySelector('#tenant-schedules'), document.querySelector('#tenant-logout')]) elem.disabled = false;
       submitting = false;
       refreshResend();
       refreshVerify();
@@ -139,7 +172,7 @@ choice.addEventListener("click", event => {
     return;
   }
   if (action === "login") {
-    show(document.querySelector("#password-login"));
+    location.assign("/");
     return;
   }
   if (accessToken) {
@@ -154,9 +187,7 @@ restart.addEventListener("click", () => {
   accessToken = email = action = registration = identifier = inviteCode = undefined;
   for (const form of forms) form.reset();
   for (const toggle of document.querySelectorAll("[data-toggle-password]")) {
-    toggle.form.elements.namedItem(toggle.dataset.togglePassword).type = "password";
-    toggle.setAttribute("aria-pressed", "false");
-    toggle.textContent = toggle.dataset.togglePassword === "confirmation" ? "Mostrar confirmação" : "Mostrar senha";
+    updateEye(toggle, false);
   }
   resendHint.textContent = "";
   inviteResult.textContent = '';
@@ -208,18 +239,13 @@ document.querySelector("#choose-otp-login").addEventListener("click", () => {
 });
 
 for (const toggle of document.querySelectorAll("[data-toggle-password]")) {
-  toggle.addEventListener("click", () => {
-    const field = toggle.form.elements.namedItem(toggle.dataset.togglePassword);
-    const visible = field.type === "password";
-    field.type = visible ? "text" : "password";
-    toggle.setAttribute("aria-pressed", String(visible));
-    toggle.textContent = (visible ? "Ocultar " : "Mostrar ") + (toggle.dataset.togglePassword === "confirmation" ? "confirmação" : "senha");
-  });
+  updateEye(toggle, false);
+  toggle.addEventListener("click", () => updateEye(toggle, toggle.form.elements.namedItem(toggle.dataset.togglePassword).type === "password"));
 }
 
 async function enterContext(context, message = "") {
+  if (!panelMode) { await enterTenantPanel(); return; }
   showChurchAccess(context, message);
-  if (context.profiles.length === 1) await openSchedule(context.profiles[0]);
 }
 
 onSubmit("password-login", async ({identifier: login, password}) => {
@@ -293,9 +319,8 @@ async function finishVerifiedOnboarding() {
   } else if (action === "accept-invite") {
     const result = await onboarding("accept-invite", {code: inviteCode});
     const context = await onboarding("session", {});
-    showChurchAccess(context, "Convite aceito com sucesso.");
     const joined = context.profiles.find(p => p.church_id === result.church_id && p.department_id === result.department_id && p.role === "volunteer");
-    if (joined) await openSchedule(joined);
+    await enterTenantPanel(joined);
   } else {
     show(document.getElementById(action));
   }
@@ -308,9 +333,7 @@ onSubmit("set-password", async ({password, confirmation}) => {
   const form = document.querySelector("#set-password");
   form.reset();
   for (const toggle of form.querySelectorAll("[data-toggle-password]")) {
-    toggle.form.elements.namedItem(toggle.dataset.togglePassword).type = "password";
-    toggle.setAttribute("aria-pressed", "false");
-    toggle.textContent = toggle.dataset.togglePassword === "confirmation" ? "Mostrar confirmação" : "Mostrar senha";
+    updateEye(toggle, false);
   }
   await finishVerifiedOnboarding();
 });
@@ -337,16 +360,28 @@ for (const [id, success] of [
     const result = await onboarding(id, Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, value.trim()])));
     document.getElementById(id).reset();
     const session = await onboarding("session", {});
-    showChurchAccess(session, success);
-    const joined = id === "accept-invite" && session.profiles.find(p =>
-      p.church_id === result.church_id && p.department_id === result.department_id && p.role === "volunteer"
-    );
-    if (joined) await openSchedule(joined);
+    const joined = session.profiles.find(p => p.church_id === result.church_id && (id === "create-church" ? p.role === "admin" : p.department_id === result.department_id && p.role === "volunteer"));
+    await enterTenantPanel(joined);
   });
 }
 
 function showChurchAccess(session, message = "") {
+  currentSession = session;
   const roles = {admin: "Admin", leader: "Líder", supervisor: "Supervisor", volunteer: "Voluntário"};
+  if (panelMode) {
+    show(churchAccess, message);
+    restart.hidden = true;
+    document.querySelector("#tenant-nav").hidden = false;
+    document.querySelector("#church-profiles").hidden = true;
+    tenantProfile.replaceChildren(...session.profiles.map(p => new Option([p.church_name, p.department_name, roles[p.role]].filter(Boolean).join(" · "), tenantProfileKey(p))));
+    let preferred;
+    try { preferred = sessionStorage.getItem("scalify-active-tenant-profile"); } catch {}
+    const selected = session.profiles.find(p => tenantProfileKey(p) === preferred) || session.profiles[0];
+    setup.hidden = invite.hidden = true;
+    if (selected) { tenantProfile.value = tenantProfileKey(selected); void openSchedule(selected); }
+    else status.textContent = "Nenhuma igreja associada a esta conta.";
+    return;
+  }
   const list = document.querySelector("#church-profiles");
   list.replaceChildren(...session.profiles.map(profile => {
     const item = document.createElement("li");
@@ -375,6 +410,15 @@ function showChurchAccess(session, message = "") {
 }
 
 async function openSchedule(profile) {
+  if (panelMode) {
+    activeTenantProfile = profile;
+    tenantProfile.value = tenantProfileKey(profile);
+    try { sessionStorage.setItem("scalify-active-tenant-profile", tenantProfile.value); } catch {}
+    churchSelect.replaceChildren(...(profile.role === "admin" ? [new Option(profile.church_name, profile.church_id)] : []));
+    setup.hidden = profile.role !== "admin";
+    departments = currentSession.departments.filter(d => d.church_id === profile.church_id && (profile.role === "admin" || (profile.role === "leader" && d.id === profile.department_id)));
+    updateDepartments();
+  }
   const request = ++scheduleRequest;
   schedule.hidden = true;
   churchEvents.replaceChildren();
@@ -392,6 +436,7 @@ async function openSchedule(profile) {
     }
     for (const event of events) {
       const card = document.createElement("article");
+      card.className = "card";
       const title = document.createElement("h4");
       title.textContent = event.title;
       const details = document.createElement("p");
@@ -451,9 +496,61 @@ onSubmit("send-invite", async fields => {
   status.textContent = "";
 });
 
-jsonRequest("/api/onboarding/config").then(data => {
-  config = data;
-  show(choice);
-}).catch(() => {
-  status.textContent = "O cadastro de igrejas está indisponível no momento.";
+tenantProfile.addEventListener("change", () => {
+  if (submitting) { if (activeTenantProfile) tenantProfile.value = tenantProfileKey(activeTenantProfile); return; }
+  const profile = currentSession?.profiles.find(p => tenantProfileKey(p) === tenantProfile.value);
+  if (profile) void openSchedule(profile);
 });
+document.querySelector("#tenant-schedules").addEventListener("click", () => {
+  if (!submitting && activeTenantProfile) void openSchedule(activeTenantProfile);
+});
+document.querySelector("#tenant-logout").addEventListener("click", async event => {
+  if (submitting) return;
+  event.currentTarget.disabled = true;
+  try {
+    await jsonRequest("/api/onboarding/logout", {}, {});
+    try { sessionStorage.removeItem("scalify-active-tenant-profile"); } catch {}
+    location.replace("/");
+  } catch { status.textContent = "Não foi possível sair. Tente novamente."; event.currentTarget.disabled = false; }
+});
+const tenantTheme = document.querySelector("#tenant-theme");
+const allowedThemes = new Set(["Pure", "Forest", "Lavender", "Blossom", "Midnight", "Sage"]);
+function applyTenantTheme(value) {
+  const theme = allowedThemes.has(value) ? value : "Pure";
+  document.documentElement.dataset.theme = theme;
+  tenantTheme.value = theme;
+  const dark = new Set(["Forest", "Midnight"]).has(theme);
+  document.querySelector(".onboarding-logo").src = dark ? "/scalify-logo-dark.svg" : "/scalify-logo-01.svg";
+}
+try { applyTenantTheme(localStorage.getItem("scalify-theme")); } catch { applyTenantTheme("Pure"); }
+tenantTheme.addEventListener("change", () => {
+  applyTenantTheme(tenantTheme.value);
+  try { localStorage.setItem("scalify-theme", tenantTheme.value); } catch {}
+});
+if (panelMode) {
+  document.body.classList.add("church-panel-active");
+  document.querySelector("#tenant-header-actions").hidden = false;
+  document.querySelector("#onboarding-login-link").hidden = true;
+  document.querySelector("#onboarding-title").hidden = true;
+  document.title = "Scalify | Painel de Escalas";
+  onboarding("session", {}).then(context => enterContext(context)).catch(async error => {
+    if (error.status === 401 || error.status === 404) {
+      await jsonRequest("/api/onboarding/logout", {}, {}).catch(() => {});
+      location.replace("/");
+    } else status.textContent = "Não foi possível carregar seu painel. Atualize a página para tentar novamente.";
+  });
+} else {
+  jsonRequest("/api/onboarding/config").then(data => {
+    config = data;
+    if (new URLSearchParams(location.search).get("acao") === "recuperar") {
+      action = "login";
+      try {
+        document.querySelector("#request-login").elements.namedItem("identifier").value = sessionStorage.getItem("scalify-recovery-identifier") || "";
+        sessionStorage.removeItem("scalify-recovery-identifier");
+      } catch {}
+      show(document.querySelector("#request-login"));
+    } else show(choice);
+  }).catch(() => {
+    status.textContent = "O cadastro de igrejas está indisponível no momento.";
+  });
+}

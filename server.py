@@ -30,8 +30,10 @@ import notifications
 
 ROOT = Path(__file__).resolve().parent
 COOKIE = 'vj_session'
+TENANT_COOKIE = 'scalify_tenant'
 ROLES = ('Redação', 'Foto', 'Vídeo', 'Vídeo Reels', 'Vídeo TV', 'Designer', 'Supervisão')
 ASSETS = {'/comecar': ('church-onboarding.html', 'text/html'),
+          '/igreja': ('church-onboarding.html', 'text/html'),
           '/church-onboarding.css': ('church-onboarding.css', 'text/css'),
           '/church-onboarding.js': ('church-onboarding.js', 'text/javascript'),
           '/municipality-select.js': ('municipality-select.js', 'text/javascript'),
@@ -52,6 +54,18 @@ ASSETS = {'/comecar': ('church-onboarding.html', 'text/html'),
           '/scalify-512.png': ('scalify-512.png', 'image/png'),
           '/': ('index.html', 'text/html'), '/style.css': ('style.css', 'text/css'),
           '/app.js': ('app.js', 'text/javascript')}
+
+
+def tenant_cookie_age(token):
+    """Use the remaining provider token lifetime; verification happens at the gateway."""
+    if not isinstance(token, str) or len(token) > 3500 or re.fullmatch(r'[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', token) is None:
+        return 0
+    try:
+        payload = token.split('.')[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+        return max(0, min(3600, int(claims['exp'] - datetime.now().timestamp())))
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return 0
 
 
 class Problem(ValueError):
@@ -1245,7 +1259,7 @@ def action(path, data, state, token):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def reply(self, status, body, mime='application/json', token=None, auth_project=None):
+    def reply(self, status, body, mime='application/json', token=None, auth_project=None, tenant_token=None):
         self.send_response(status)
         self.send_header('Content-Type', mime + '; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
@@ -1258,6 +1272,10 @@ class Handler(BaseHTTPRequestHandler):
             secure = '; Secure' if self.server.secure_cookie else ''
             age = 43200 if token else 0
             self.send_header('Set-Cookie', f'{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}')
+        if tenant_token is not None:
+            secure = '; Secure' if self.server.secure_cookie else ''
+            age = tenant_cookie_age(tenant_token) if tenant_token else 0
+            self.send_header('Set-Cookie', f'{TENANT_COOKIE}={tenant_token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -1281,10 +1299,21 @@ class Handler(BaseHTTPRequestHandler):
             'status': 'ok' if ready else 'unavailable', 'revision': revision
         }).encode())
 
+    def tenant_cookie(self):
+        cookie = SimpleCookie(self.headers.get('Cookie', ''))
+        return cookie[TENANT_COOKIE].value if TENANT_COOKIE in cookie else None
+
     def do_GET(self):
         if self.path in ('/health/live', '/health/ready'):
             return self.health(check_database=self.path == '/health/ready')
         path = urlsplit(self.path).path
+        if path == '/' and self.tenant_cookie():
+            self.send_response(303)
+            self.send_header('Location', '/igreja')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         if path == '/api/onboarding/config':
             project_ref = os.environ.get('SCALIFY_ONBOARDING_PROJECT_REF', '')
             key = os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', '')
@@ -1303,7 +1332,7 @@ class Handler(BaseHTTPRequestHandler):
                     body = body.replace(b'src="app.js"', f'src="app.js?v={revision}"'.encode())
                     body = body.replace(b'href="style.css"', f'href="style.css?v={revision}"'.encode())
                     body = body.replace(b'/scalify-icone-01.svg"', f'/scalify-icone-01.svg?v={revision}"'.encode())
-            auth_project = os.environ.get('SCALIFY_ONBOARDING_PROJECT_REF') if path == '/comecar' else None
+            auth_project = os.environ.get('SCALIFY_ONBOARDING_PROJECT_REF') if path in ('/comecar', '/igreja') else None
             self.reply(200, body, mime, auth_project=auth_project)
         elif match := re.fullmatch(r'/api/avatar/([a-f0-9]+)', path):
             self.api('avatar', {'id': match[1]})
@@ -1330,6 +1359,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def onboarding_api(self, path, data):
         project_ref = os.environ.get('SCALIFY_ONBOARDING_PROJECT_REF', '')
+        if path == 'onboarding/logout':
+            return self.reply(200, b'{}', tenant_token='')
         if not self.server.cloud or not project_ref:
             return self.reply(404, b'{}')
         try:
@@ -1376,13 +1407,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, b'{}')
                 body = {'access_token': access_token} if verifying else {}
                 return self.reply(200, json.dumps(body).encode())
+            bearer = self.headers.get('Authorization')
+            if not bearer and self.tenant_cookie():
+                bearer = 'Bearer ' + self.tenant_cookie()
             identity = verify_onboarding_login(
-                self.headers.get('Authorization'), project_ref,
+                bearer, project_ref,
                 os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', ''),
             )
+            if path == 'onboarding/session-cookie':
+                if not bearer or not tenant_cookie_age(bearer[7:]):
+                    raise OnboardingAuthError('Entre novamente para continuar.', 401)
+                return self.reply(200, b'{}', token='', tenant_token=bearer[7:])
             if path == 'onboarding/set-password':
                 update_password(project_ref, os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', ''),
-                                self.headers.get('Authorization'), data.get('password'))
+                                bearer, data.get('password'))
                 return self.reply(200, b'{}')
             fields = {
                 'onboarding/create-church': ('name', 'city', 'state_code'),
@@ -1463,19 +1501,55 @@ class Handler(BaseHTTPRequestHandler):
             body = {'error': str(error)}
             if error.retry_after is not None:
                 body['retry_after'] = error.retry_after
-            return self.reply(error.status, json.dumps(body).encode())
+            return self.reply(error.status, json.dumps(body).encode(), tenant_token='' if error.status == 401 and not self.headers.get('Authorization') and self.tenant_cookie() else None)
         except ValueError as error:
             return self.reply(400, json.dumps({'error': str(error) if isinstance(error, OnboardingError)
                                                 else 'Confira os campos enviados.'}).encode())
         except self.server.cloud_errors:
             return self.reply(503, '{"error":"Cadastro temporariamente indisponível."}'.encode())
 
+    def unified_login(self, data):
+        identifier, password = data.get('login'), data.get('password')
+        if not isinstance(identifier, str) or not identifier.strip() or len(identifier) > 254 or not isinstance(password, str) or not 1 <= len(password) <= 128:
+            return self.reply(401, '{"error":"Usuário ou senha inválidos."}'.encode())
+        mode = data.get('mode', 'auto')
+        if mode not in ('auto', 'legacy'):
+            return self.reply(401, '{"error":"Usuário ou senha inválidos."}'.encode())
+        if mode == 'legacy':
+            # Intentional legacy sign-in is independent and still validates the legacy password.
+            return self.legacy_api('login', data, clear_tenant=True)
+        project_ref = os.environ.get('SCALIFY_ONBOARDING_PROJECT_REF', '')
+        publishable_key = os.environ.get('SCALIFY_ONBOARDING_PUBLISHABLE_KEY', '')
+        if self.server.cloud and project_ref:
+            try:
+                with self.server.cloud.connect() as db:
+                    email = login_email(db, identifier)
+                if email:
+                    token = password_login(project_ref, publishable_key, email, password)
+                    verify_onboarding_login('Bearer ' + token, project_ref, publishable_key)
+                    if not tenant_cookie_age(token):
+                        raise OnboardingAuthError('Usuário ou senha inválidos.', 401)
+                    return self.reply(200, b'{"redirect":"/igreja"}', token='', tenant_token=token)
+            except OnboardingAuthError:
+                return self.reply(401, '{"error":"Usuário ou senha inválidos."}'.encode())
+            except self.server.cloud_errors:
+                return self.reply(503, '{"error":"Banco de dados indisponível. Tente novamente."}'.encode())
+        # An alias resolved in the tenant registry never falls back to legacy.
+        return self.legacy_api('login', data, clear_tenant=True)
+
     def api(self, path, data):
+        if path == 'unified-login':
+            return self.unified_login(data)
         if path in ('onboarding/session', 'onboarding/create-church', 'onboarding/accept-invite',
                     'onboarding/register-profile', 'onboarding/request-login', 'onboarding/verify-login', 'onboarding/check-invite',
-                    'onboarding/password-login', 'onboarding/set-password',
+                    'onboarding/password-login', 'onboarding/set-password', 'onboarding/session-cookie', 'onboarding/logout',
                     'onboarding/create-department', 'onboarding/issue-invite', 'onboarding/schedule'):
             return self.onboarding_api(path, data)
+        if self.tenant_cookie():
+            return self.reply(403, '{"error":"Use o painel da sua igreja."}'.encode())
+        return self.legacy_api(path, data)
+
+    def legacy_api(self, path, data, clear_tenant=False):
         cookie = SimpleCookie(self.headers.get('Cookie', ''))
         token = cookie[COOKIE].value if COOKIE in cookie else None
         writable = path not in ('state', 'avatar', 'notifications', 'profile_options')
@@ -1500,7 +1574,7 @@ class Handler(BaseHTTPRequestHandler):
                         avatar_store.storage_request('DELETE', avatar_store.object_path(previous))
                     except avatar_store.AvatarStorageError:
                         self.log_error('Não foi possível remover um avatar substituído.')
-            self.reply(200, json.dumps(body).encode(), token=token)
+            self.reply(200, json.dumps(body).encode(), token=token, tenant_token='' if clear_tenant else None)
         except avatar_store.AvatarStorageError as error:
             self.reply(503, json.dumps({'error': str(error)}).encode())
         except Problem as error:
